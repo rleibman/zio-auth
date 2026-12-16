@@ -106,7 +106,18 @@ object TestServer extends ZIOApp {
         .provide(
           Server.live,
           ZLayer.succeed(Server.Config.default.binding("localhost", 8081)),
-          ZLayer.succeed(AuthConfig(secretKey = SecretKey("MOCK_SECRET_KEY"))),
+          ZLayer.succeed(
+            AuthConfig(
+              secretKey = SecretKey("MOCK_SECRET_KEY"),
+              passkeys = Some(
+                auth.passkey.PasskeyConfig(
+                  rpId = "localhost",
+                  rpName = "zio-auth test server",
+                  origins = Set("http://localhost:8081"),
+                ),
+              ),
+            ),
+          ),
         )
         .foldCauseZIO(
           cause => ZIO.logErrorCause("err when booting server", cause),

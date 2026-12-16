@@ -61,6 +61,38 @@ The library is organized as a cross-platform build:
   (`getAccountExistsEmailBodyHtml`); `AuthConfig.revealExistingEmailOnRegistration = true` restores the 409.
 - **Logs** never name emails, tokens, callback URLs or users.
 
+### Passkeys (WebAuthn, #13)
+
+A passkey is another way in; passwords stay. Off unless `AuthConfig.passkeys = Some(PasskeyConfig(...))` **and** the
+`AuthServer` implements the passkey hooks.
+
+- **Verification is webauthn4j's** (`auth/jvm/.../passkey/WebAuthn.scala` is the only file that touches it): signature,
+  challenge, origin, rpId, user-presence/verification flags, signature counter. Attestation is "none" (non-strict manager).
+- **`PasskeyConfig`**: `rpId` (the site's domain), `rpName`, `origins` (exact, scheme and port included),
+  `userVerification` (`Required` by default), `timeout` (also how long a challenge stays valid).
+- **Routes** (URLs in `AuthConfig`, also in `ClientAuthConfig`, empty there when passkeys are off):
+  - unauthenticated (`unauthRoutes`): `POST passkeyLoginBeginUrl` (options + an HttpOnly cookie binding the challenge to
+    this browser), `POST passkeyLoginFinishUrl` (`{"credential": AuthenticationResponseJSON, "connectionId": ...}` →
+    the same answer as `/login`: user JSON, bearer header, refresh cookie; 401 if refused).
+  - with a session (`authRoutes`): `POST passkeyRegisterBeginUrl`, `POST passkeyRegisterFinishUrl`
+    (`PasskeyRegistrationRequest(name, credential)` → `PasskeyInfo`; 400 if refused), `GET passkeysUrl`
+    (`List[PasskeyInfo]`), `DELETE passkeysUrl/{id}` (the ones left; 404 if not the user's).
+- **Hooks** (defaults store and find nothing, so passkeys stay off): `storePasskey`, `passkeyByCredentialId`,
+  `passkeysByUser`, `updatePasskeyUse` (new signature counter + time; without it, counting authenticators are refused
+  from their second use), `removePasskey`, `passkeyUserName` / `passkeyDisplayName` (what the browser shows; default the
+  user's key). `PasskeyCredential[UserPK]` is what the app stores: credential id (Base64url, unique), user, COSE public
+  key bytes, signature counter, transports, name, created, last used.
+- **Challenges**: `passkeyChallengeStore` (`PasskeyChallengeStore`), single use and expiring. The default is in memory;
+  override it with a shared store when several servers answer for one site.
+- **Sign-in** uses discoverable credentials (no email asked). The WebAuthn user handle is an HMAC of the user's key under
+  the secret key: opaque, stable, checked against the credential's owner. `mayHaveSession` is checked and the tokens are
+  issued exactly as for a password sign-in (so `sessionEpoch` applies).
+- **Browser**: `AuthClient.signInWithPasskey`, `addPasskey(name)`, `passkeys()`, `removePasskey(id)`,
+  `passkeysSupported`; `LoginPage` shows *Sign in with a passkey* when both server and browser can; `AddPasskey(onAdded)`
+  is the settings-page flow. Binary fields travel Base64url (`WebAuthnJs`).
+- **Not here**: the PRF extension (deriving keys from a passkey) is left to applications.
+- **Tests** (`PasskeySpec`, ZIO Test) drive the routes with webauthn4j-test's emulated browser and authenticator.
+
 ### OAuth 2.0 Authentication (v3.0.0+)
 
 **Added in version 3.0.0-SNAPSHOT**: zio-auth now includes built-in OAuth 2.0 support with a generic multi-provider architecture.
@@ -211,6 +243,7 @@ Pre-built React components (all in `auth/js/src/main/scala/auth/`):
 - **PasswordRecoveryPage** - Password reset form (reads code from URL)
 - **LoginRouter** - Hash-based router for all auth pages
 - **OAuthButton** - Reusable OAuth provider button (v3.0.0+)
+- **AddPasskey** - Adds a passkey to the signed-in user's account, for a settings page (#13)
 
 **LoginRouter routes**:
 - `#login` → LoginPage
@@ -778,6 +811,8 @@ def live(
 "com.softwaremill.sttp.client4" %% "core"              % sttpVersion          // OAuth HTTP client (v3.0.0+)
 "com.softwaremill.sttp.client4" %% "zio"               % sttpVersion          // OAuth ZIO backend (v3.0.0+)
 "com.softwaremill.sttp.client4" %% "zio-json"          % sttpVersion          // OAuth JSON support (v3.0.0+)
+"com.webauthn4j"                 % "webauthn4j-core"   % webauthn4jVersion    // Passkey verification (#13)
+"com.webauthn4j"                 % "webauthn4j-test"   % webauthn4jVersion % "test" // emulated authenticator (JUnit excluded)
 ```
 
 ### JS (Client)

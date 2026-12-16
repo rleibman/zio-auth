@@ -21,6 +21,7 @@
 
 package auth
 
+import auth.passkey.PasskeyConfig
 import zio.*
 
 case class AuthConfig(
@@ -35,6 +36,12 @@ case class AuthConfig(
   logoutUrl:                  String = "logout",
   refreshUrl:                 String = "/refresh",
   whoAmIUrl:                  String = "api/whoami",
+  // Passkeys: sign-in is open, adding a passkey needs a session (so its routes go with authRoutes).
+  passkeyLoginBeginUrl:     String = "passkey/login/begin",
+  passkeyLoginFinishUrl:    String = "passkey/login/finish",
+  passkeyRegisterBeginUrl:  String = "api/passkey/register/begin",
+  passkeyRegisterFinishUrl: String = "api/passkey/register/finish",
+  passkeysUrl: String = "api/passkeys", // GET lists the user's passkeys, DELETE passkeysUrl/{id} removes one
 
   // Stuff used for cookie
   refreshTokenName: String = "X-Refresh-Token",
@@ -52,4 +59,8 @@ case class AuthConfig(
   // Whether registering a taken address says so (409). Off by default: the answer is the same as for a new address, and the address's owner is
   // emailed instead, so registration can't be used to find out who has an account.
   revealExistingEmailOnRegistration: Boolean = false,
+  // Passkeys (WebAuthn) sign-in: off unless configured. The AuthServer must also implement the passkey hooks.
+  passkeys: Option[PasskeyConfig] = None,
+  // The cookie that binds a passkey sign-in to the browser that began it (login CSRF).
+  passkeyChallengeCookieName: String = "passkey_challenge",
 )

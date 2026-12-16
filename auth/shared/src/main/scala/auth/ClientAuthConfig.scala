@@ -30,6 +30,16 @@ case class ClientAuthConfig(
   logoutUrl:                  String = "",
   refreshUrl:                 String = "",
   whoAmIUrl:                  String = "",
-)
+  // Passkeys: all empty when the server has none configured.
+  passkeyLoginBeginUrl:     String = "",
+  passkeyLoginFinishUrl:    String = "",
+  passkeyRegisterBeginUrl:  String = "",
+  passkeyRegisterFinishUrl: String = "",
+  passkeysUrl:              String = "",
+) {
+
+  def passkeysEnabled: Boolean = passkeyLoginBeginUrl.nonEmpty
+
+}
 
 given JsonCodec[ClientAuthConfig] = JsonCodec.derived

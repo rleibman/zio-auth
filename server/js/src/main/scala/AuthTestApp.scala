@@ -70,6 +70,8 @@ object AuthTestApp {
                 .completeWith(_ => $.hook1.modState(_ => None)),
               "Logout",
             ),
+            <.h2("Passkeys"),
+            AddPasskey(),
           ),
         ),
       )

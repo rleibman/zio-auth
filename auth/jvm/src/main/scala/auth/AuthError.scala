@@ -63,3 +63,9 @@ case class InvalidToken(
 case class EmailAlreadyExists(message: String) extends AuthError(message, null)
 case class FileNotFound(message: String) extends AuthError(message, null)
 case object NotAuthenticated extends AuthError("", null)
+
+/** A passkey ceremony refused: a response that didn't verify, an unknown or reused challenge, an unknown credential.
+  * The passkey routes answer it themselves (401 for a sign-in, 400 for a registration); the message says why, for the
+  * logs, and names no credential or user.
+  */
+case class PasskeyRefused(message: String) extends AuthError(message, null)
