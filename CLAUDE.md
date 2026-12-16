@@ -78,7 +78,8 @@ A passkey is another way in; passwords stay. Off unless `AuthConfig.passkeys = S
     (`PasskeyRegistrationRequest(name, credential)` → `PasskeyInfo`; 400 if refused), `GET passkeysUrl`
     (`List[PasskeyInfo]`), `DELETE passkeysUrl/{id}` (the ones left; 404 if not the user's).
 - **Hooks** (defaults store and find nothing, so passkeys stay off): `storePasskey`, `passkeyByCredentialId`,
-  `passkeysByUser`, `updatePasskeyUse` (new signature counter + time; without it, counting authenticators are refused
+  `passkeysByUser`, `updatePasskeyUse` (an atomic compare-and-set of the signature counter + time, false if the stored counter
+  changed since the sign-in read it, which refuses it; without it, counting authenticators are refused
   from their second use), `removePasskey`, `passkeyUserName` / `passkeyDisplayName` (what the browser shows; default the
   user's key). `PasskeyCredential[UserPK]` is what the app stores: credential id (Base64url, unique), user, COSE public
   key bytes, signature counter, transports, name, created, last used.

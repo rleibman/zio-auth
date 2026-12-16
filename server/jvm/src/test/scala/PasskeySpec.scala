@@ -407,6 +407,27 @@ object PasskeySpec extends ZIOSpec[MockAuthEnvironment] {
           third.status == Status.Unauthorized,
         )
       },
+      test("of two sign-ins verified against the same counter (a cloned authenticator, at once), only one gets in") {
+        for {
+          u        <- newUser
+          platform <- browser()
+          _        <- register(platform, u)
+          first    <- signIn(platform)
+          server   <- mockServer
+          before   <- server.passkeysByUser(u.userId)
+          second   <- signIn(platform)
+          // The third reads the passkey as it was before the second recorded its use, as if the two ran at once.
+          _     <- ZIO.foreachDiscard(before)(server.staleNextRead)
+          third <- signIn(platform)
+          after <- server.passkeysByUser(u.userId)
+        } yield assertTrue(
+          first.status.isSuccess,
+          second.status.isSuccess,
+          before.forall(_.signatureCount > 0),
+          third.status == Status.Unauthorized,
+          after.map(_.signatureCount) != before.map(_.signatureCount),
+        )
+      },
       test("a sign-in finished without the challenge's cookie is refused (login CSRF)") {
         for {
           u            <- newUser

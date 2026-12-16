@@ -36,6 +36,7 @@ object MockAuthEnvironment {
     epochs:        Ref[Map[MockUserId, Long]],
     subjects:      Ref[List[(String, String)]],
     passkeys:      Ref[Map[String, PasskeyCredential[MockUserId]]],
+    staleReads:    Ref[Map[String, PasskeyCredential[MockUserId]]],
   ) extends AuthServer[MockUser, MockUserId, MockConnectionId] {
 
     override def passkeyUserName(user: MockUser): String = user.email
@@ -46,22 +47,33 @@ object MockAuthEnvironment {
       passkeys.update(_ + (credential.credentialId -> credential))
 
     override def passkeyByCredentialId(credentialId: String): IO[AuthError, Option[PasskeyCredential[MockUserId]]] =
-      passkeys.get.map(_.get(credentialId))
+      staleReads.modify(stale => (stale.get(credentialId), stale - credentialId)).flatMap {
+        case Some(credential) => ZIO.some(credential)
+        case None             => passkeys.get.map(_.get(credentialId))
+      }
 
     override def passkeysByUser(userPK: MockUserId): IO[AuthError, List[PasskeyCredential[MockUserId]]] =
       passkeys.get.map(_.values.filter(_.userPK == userPK).toList)
 
     override def updatePasskeyUse(
       credentialId:   String,
+      previousCount:  Long,
       signatureCount: Long,
       usedAt:         java.time.Instant,
-    ): IO[AuthError, Unit] =
-      passkeys.update(map =>
-        map
-          .get(credentialId).fold(map)(c =>
-            map.updated(credentialId, c.copy(signatureCount = signatureCount, lastUsedAt = Some(usedAt))),
-          ),
+    ): IO[AuthError, Boolean] =
+      passkeys.modify(map =>
+        map.get(credentialId) match {
+          case Some(c) if c.signatureCount == previousCount =>
+            (true, map.updated(credentialId, c.copy(signatureCount = signatureCount, lastUsedAt = Some(usedAt))))
+          case _ => (false, map)
+        },
       )
+
+    /** Test hook: the next lookup of this passkey answers `credential`, as a sign-in that read it before another
+      * sign-in recorded its use would see it.
+      */
+    def staleNextRead(credential: PasskeyCredential[MockUserId]): UIO[Unit] =
+      staleReads.update(_ + (credential.credentialId -> credential))
 
     override def removePasskey(credentialId: String): IO[AuthError, Unit] = passkeys.update(_ - credentialId)
 
@@ -244,7 +256,16 @@ object MockAuthEnvironment {
           epochs             <- Ref.make(Map.empty[MockUserId, Long])
           subjects           <- Ref.make(List.empty[(String, String)])
           passkeys           <- Ref.make(Map.empty[String, PasskeyCredential[MockUserId]])
-        } yield MockAuthServer(users, confirmationEmails, invalidTokens, epochs, subjects, passkeys): AuthServer[
+          staleReads         <- Ref.make(Map.empty[String, PasskeyCredential[MockUserId]])
+        } yield MockAuthServer(
+          users,
+          confirmationEmails,
+          invalidTokens,
+          epochs,
+          subjects,
+          passkeys,
+          staleReads,
+        ): AuthServer[
           MockUser,
           MockUserId,
           MockConnectionId,

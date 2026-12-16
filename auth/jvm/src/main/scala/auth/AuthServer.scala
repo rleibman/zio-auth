@@ -442,8 +442,11 @@ trait AuthServer[
           _       <- ZIO.fail(PasskeyRefused("Account can't have a session")).unless(mayHaveSession(user))
           counter <- WebAuthn.verifyAuthentication(authentication, stored, passkeys, challenge)
           now     <- Clock.instant
-          _       <- updatePasskeyUse(credentialId, counter, now)
-          res     <- addTokens(Session(user, body.connectionId), Response.json(user.toJson))
+          // Recorded only if no other sign-in recorded a use since `stored` was read: of two assertions from a cloned
+          // authenticator verified against the same counter, only the first starts a session.
+          recorded <- updatePasskeyUse(credentialId, stored.signatureCount, counter, now)
+          _        <- ZIO.fail(PasskeyRefused("Passkey used concurrently")).unless(recorded)
+          res      <- addTokens(Session(user, body.connectionId), Response.json(user.toJson))
         } yield res.addCookie(challengeCookie("", Duration.Zero))).catchSome { case e: PasskeyRefused =>
           ZIO.logDebug(s"A passkey sign-in was refused: ${e.getMessage}") *>
             ZIO.succeed(Response.unauthorized("Could not sign in with that passkey"))
@@ -691,14 +694,22 @@ trait AuthServer[
   /** The user's passkeys. Default: none. */
   def passkeysByUser(userPK: UserPK): IO[AuthError, List[PasskeyCredential[UserPK]]] = ZIO.succeed(Nil)
 
-  /** Records a sign-in with a passkey: its new signature counter, and when it was used. Default: nothing (and so a
-    * counter that never goes up, which leaves authenticators that do count refused from their second use).
+  /** Records a sign-in with a passkey, as one atomic compare-and-set: if the stored signature counter is still
+    * `previousCount` (the one the sign-in was verified against), store `signatureCount` and `usedAt` and answer true;
+    * otherwise change nothing and answer false, and the sign-in is refused. In SQL, for example:
+    * `UPDATE passkeys SET signature_count = ?, last_used_at = ? WHERE credential_id = ? AND signature_count = ?`, true
+    * if it updated a row.
+    *
+    * A plain read-then-write would let two assertions from a cloned authenticator, verified against the same counter at
+    * the same time, both sign in. Default: records nothing and answers true (and so a counter that never goes up, which
+    * leaves authenticators that do count refused from their second use).
     */
   def updatePasskeyUse(
     credentialId:   String,
+    previousCount:  Long,
     signatureCount: Long,
     usedAt:         Instant,
-  ): IO[AuthError, Unit] = ZIO.unit
+  ): IO[AuthError, Boolean] = ZIO.succeed(true)
 
   /** Removes a passkey (the user asked to, and it is theirs). Default: nothing. */
   def removePasskey(credentialId: String): IO[AuthError, Unit] = ZIO.unit

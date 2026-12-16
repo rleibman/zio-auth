@@ -190,7 +190,8 @@ object AuthClient {
   /** Removes one of the signed-in user's passkeys; the ones left. */
   def removePasskey(id: String): AsyncCallback[Either[String, List[PasskeyInfo]]] =
     clientAuthConfig().flatMap { config =>
-      withAuth[List[PasskeyInfo]](basicRequest.delete(path(config.passkeysUrl).addPath(id)))
+      if (!config.passkeysEnabled) AsyncCallback.pure(Left("Passkeys aren't available here."))
+      else withAuth[List[PasskeyInfo]](basicRequest.delete(path(config.passkeysUrl).addPath(id)))
     }
 
   /** Ends this session on the server (its access token is sent so it can be revoked), then forgets it here and reloads.
