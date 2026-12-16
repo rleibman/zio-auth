@@ -26,8 +26,9 @@ import org.scalajs.dom.{RequestCredentials, window}
 import sttp.client4.*
 import sttp.client4.fetch.{FetchBackend, FetchOptions}
 import sttp.client4.ziojson.*
-import sttp.model.{HeaderNames, StatusCode}
+import sttp.model.{HeaderNames, StatusCode, Uri}
 import zio.json.*
+import zio.json.ast.Json
 
 import scala.concurrent.Future
 
@@ -70,6 +71,30 @@ object AuthClient {
         "connectionId" -> connectionId.flatMap(_.toJsonAST.toOption).getOrElse(zio.json.ast.Json.Null),
       ).toJson
 
+  /** The answer to a sign-in (password or passkey): on success the session's access token is kept and the page
+    * reloaded, as the refresh token is already in its cookie.
+    */
+  private def startSession[UserType](
+    response:     Response[Either[ResponseException[String], UserType]],
+    unauthorized: String,
+  ): Either[String, UserType] =
+    response.body match {
+      case Right(user) =>
+        response.header(HeaderNames.Authorization) match {
+          case Some(authHeader) =>
+            window.localStorage.setItem("jwtToken", authHeader.stripPrefix("Bearer "))
+            window.location.reload()
+            Right(user)
+          case None =>
+            Left("No token received")
+        }
+      case Left(_) if response.code == StatusCode.Unauthorized => Left(unauthorized)
+      case Left(_) if response.code.isServerError =>
+        Left("The server couldn't sign you in just now. Please try again in a moment.")
+      case Left(_) =>
+        Left(s"Unexpected answer from the server (${response.code.code}).")
+    }
+
   def login[UserType: JsonDecoder, ConnectionId: JsonEncoder](
     email:        String,
     password:     String,
@@ -83,27 +108,91 @@ object AuthClient {
           .body(loginBody(email, password, connectionId))
           .response(asJson[UserType])
           .send(backend)
-          .map(response =>
-            response.body match {
-              case Right(user) =>
-                response.header(HeaderNames.Authorization) match {
-                  case Some(authHeader) =>
-                    window.localStorage.setItem("jwtToken", authHeader.stripPrefix("Bearer "))
-                    window.location.reload()
-                    Right(user)
-                  case None =>
-                    Left("No token received")
-                }
-              case Left(_) if response.code == StatusCode.Unauthorized =>
-                Left("Invalid email or password, sorry, try again.")
-              case Left(_) if response.code.isServerError =>
-                Left("The server couldn't sign you in just now. Please try again in a moment.")
-              case Left(_) =>
-                Left(s"Unexpected answer from the server (${response.code.code}).")
-            },
-          ),
+          .map(startSession(_, "Invalid email or password, sorry, try again.")),
       )
   }
+
+  /** A route URL from [[ClientAuthConfig]], which may come without its leading slash. */
+  private def path(url: String): Uri = Uri.unsafeParse("/" + url.stripPrefix("/"))
+
+  /** Whether this browser can use passkeys. Whether the server offers them is [[ClientAuthConfig.passkeysEnabled]]. */
+  def passkeysSupported: Boolean = WebAuthnJs.supported
+
+  /** Signs in with a passkey (#13): the browser lets the user pick one of their passkeys for this site, so no email is
+    * needed. On success, as [[login]]: the token is kept and the page reloaded.
+    */
+  def signInWithPasskey[UserType: JsonDecoder, ConnectionId: JsonEncoder](
+    connectionId: Option[ConnectionId],
+  ): AsyncCallback[Either[String, UserType]] =
+    clientAuthConfig().flatMap { config =>
+      if (!config.passkeysEnabled || !passkeysSupported) AsyncCallback.pure(Left("Passkeys aren't available here."))
+      else
+        for {
+          begin <- AsyncCallback.fromFuture(
+            basicRequest.post(path(config.passkeyLoginBeginUrl)).response(asString).send(backend),
+          )
+          result <- begin.body match {
+            case Left(_) => AsyncCallback.pure(Left("The server couldn't begin a passkey sign-in."))
+            case Right(options) =>
+              WebAuthnJs.get(options).attempt.flatMap {
+                case Left(error) => AsyncCallback.pure(Left(WebAuthnJs.describe(error)))
+                case Right(credential) =>
+                  val body = Json
+                    .Obj(
+                      "credential"   -> credential.fromJson[Json].getOrElse(Json.Null),
+                      "connectionId" -> connectionId.flatMap(_.toJsonAST.toOption).getOrElse(Json.Null),
+                    ).toJson
+                  AsyncCallback.fromFuture(
+                    basicRequest
+                      .post(path(config.passkeyLoginFinishUrl))
+                      .contentType("application/json")
+                      .body(body)
+                      .response(asJson[UserType])
+                      .send(backend)
+                      .map(startSession(_, "That passkey couldn't sign you in.")),
+                  )
+              }
+          }
+        } yield result
+    }
+
+  /** Adds a passkey to the signed-in user's account (#13), under `name` (to tell their passkeys apart): the browser
+    * asks the user to make one, and the server checks and stores it.
+    */
+  def addPasskey(name: String): AsyncCallback[Either[String, PasskeyInfo]] =
+    clientAuthConfig().flatMap { config =>
+      if (!config.passkeysEnabled || !passkeysSupported) AsyncCallback.pure(Left("Passkeys aren't available here."))
+      else
+        withAuth[Json](basicRequest.post(path(config.passkeyRegisterBeginUrl))).flatMap {
+          case Left(_) => AsyncCallback.pure(Left("The server couldn't begin adding a passkey."))
+          case Right(options) =>
+            WebAuthnJs.create(options.toJson).attempt.flatMap {
+              case Left(error) => AsyncCallback.pure(Left(WebAuthnJs.describe(error)))
+              case Right(credential) =>
+                val request = PasskeyRegistrationRequest(name, credential.fromJson[Json].getOrElse(Json.Null))
+                withAuth[PasskeyInfo](
+                  basicRequest
+                    .post(path(config.passkeyRegisterFinishUrl))
+                    .contentType("application/json")
+                    .body(request.toJson),
+                ).map(_.left.map(_ => "The passkey wasn't added."))
+            }
+        }
+    }
+
+  /** The signed-in user's passkeys. */
+  def passkeys(): AsyncCallback[Either[String, List[PasskeyInfo]]] =
+    clientAuthConfig().flatMap { config =>
+      if (!config.passkeysEnabled) AsyncCallback.pure(Right(Nil))
+      else withAuth[List[PasskeyInfo]](basicRequest.get(path(config.passkeysUrl)))
+    }
+
+  /** Removes one of the signed-in user's passkeys; the ones left. */
+  def removePasskey(id: String): AsyncCallback[Either[String, List[PasskeyInfo]]] =
+    clientAuthConfig().flatMap { config =>
+      if (!config.passkeysEnabled) AsyncCallback.pure(Left("Passkeys aren't available here."))
+      else withAuth[List[PasskeyInfo]](basicRequest.delete(path(config.passkeysUrl).addPath(id)))
+    }
 
   /** Ends this session on the server (its access token is sent so it can be revoked), then forgets it here and reloads.
     */

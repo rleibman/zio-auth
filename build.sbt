@@ -36,6 +36,7 @@ val zioNioVersion = "2.0.2"
 val zioCacheVersion = "0.2.8"
 val zioSchemaJsonVersion = "1.8.0"
 val zioVersion = "2.1.26"
+val webauthn4jVersion = "0.32.1.RELEASE"
 
 lazy val scala3Opts = Seq(
   "-deprecation", // Emit warning and location for usages of deprecated APIs.
@@ -160,6 +161,8 @@ lazy val auth = crossProject(JSPlatform, JVMPlatform)
       ("com.softwaremill.sttp.client4" %% "core"     % sttpVersion).withSources(),
       ("com.softwaremill.sttp.client4" %% "zio"      % sttpVersion).withSources(),
       ("com.softwaremill.sttp.client4" %% "zio-json" % sttpVersion).withSources(),
+      // Passkeys (WebAuthn): every verification goes through webauthn4j, never hand-written code
+      ("com.webauthn4j" % "webauthn4j-core" % webauthn4jVersion).withSources(),
       // Other random utilities
       ("com.github.daddykotex" %% "courier" % courierVersion).withSources(),
       // Testing
@@ -220,7 +223,12 @@ lazy val server = crossProject(JSPlatform, JVMPlatform)
       ("com.github.daddykotex" %% "courier" % courierVersion).withSources(),
       // Testing
       ("dev.zio" %% "zio-test"     % zioVersion % "test").withSources(),
-      ("dev.zio" %% "zio-test-sbt" % zioVersion % "test").withSources()
+      ("dev.zio" %% "zio-test-sbt" % zioVersion % "test").withSources(),
+      // webauthn4j's emulated authenticator and browser, for the passkey tests. Its JUnit dependency is for
+      // webauthn4j's own tests; nothing here uses it.
+      ("com.webauthn4j" % "webauthn4j-test" % webauthn4jVersion % "test")
+        .exclude("org.junit.jupiter", "junit-jupiter")
+        .withSources()
     )
   )
   .jsSettings(

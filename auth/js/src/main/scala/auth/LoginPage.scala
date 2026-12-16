@@ -63,26 +63,47 @@ def LoginPage[ConnectionId: JsonEncoder](
           <.p(^.className := "instructions", "Welcome back! Please enter your details to login."),
           <.div(
             ^.className := "form-container",
-            // OAuth section (only rendered if providers configured)
-            if (oauthProviders.nonEmpty) {
-              <.div(
-                ^.className := "auth-oauth-section",
-                VdomArray(
-                  oauthProviders.map { provider =>
-                    OAuthButton(
-                      provider = provider.provider,
-                      icon = provider.icon,
-                      label = provider.label,
-                      className = provider.className,
-                    )
-                  }*,
-                ),
+            // Other ways in: a passkey (when the server offers them and the browser can use them), then the OAuth
+            // providers configured. Not rendered at all when there are none.
+            {
+              val passkey: List[VdomNode] =
+                if (config.value.passkeysEnabled && AuthClient.passkeysSupported)
+                  List(
+                    <.button(
+                      ^.key       := "passkey",
+                      ^.`type`    := "button",
+                      ^.className := "auth-passkey-button",
+                      "Sign in with a passkey",
+                      ^.onClick --> AuthClient
+                        .signInWithPasskey[Json, ConnectionId](p.connectionId)
+                        .map {
+                          case Left(e) => state.modState(_.copy(error = Some(e)))
+                          case _       => p.ctl.set(LoginPages.Login) >> state.modState(_.copy(error = None))
+                        }
+                        .completeWith(_.get),
+                    ),
+                  )
+                else Nil
+              val oauth: List[VdomNode] =
+                oauthProviders.map { provider =>
+                  OAuthButton(
+                    provider = provider.provider,
+                    icon = provider.icon,
+                    label = provider.label,
+                    className = provider.className,
+                  )
+                }
+              if (passkey.nonEmpty || oauth.nonEmpty) {
                 <.div(
-                  ^.className := "auth-oauth-divider",
-                  <.span("OR"),
-                ),
-              )
-            } else EmptyVdom,
+                  ^.className := "auth-oauth-section",
+                  VdomArray((passkey ++ oauth)*),
+                  <.div(
+                    ^.className := "auth-oauth-divider",
+                    <.span("OR"),
+                  ),
+                )
+              } else EmptyVdom
+            },
             <.form(
               ^.onSubmit ==> { e =>
                 e.preventDefaultCB >>

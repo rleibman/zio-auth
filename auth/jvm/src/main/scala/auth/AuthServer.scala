@@ -22,6 +22,8 @@
 package auth
 
 import auth.oauth.{OAuthService, OAuthStateStore, OAuthUserInfo}
+import auth.passkey.*
+import auth.passkey.PasskeyChallengeStore.Purpose
 import pdi.jwt.*
 import pdi.jwt.exceptions.JwtExpirationException
 import zio.*
@@ -49,6 +51,17 @@ object AuthServer {
 
   /** How long an OAuth sign-in may take between the redirect to the provider and its callback. */
   val oauthStateLifetime: Duration = 10.minutes
+
+  /** How long the default in-memory store keeps a passkey challenge nobody finished; a ceremony itself must finish
+    * within its [[auth.passkey.PasskeyConfig.timeout]].
+    */
+  val passkeyChallengeRetention: Duration = 30.minutes
+
+  /** The longest name a passkey may be given. */
+  val passkeyNameMaxLength: Int = 100
+
+  /** A cookie path for a route URL, which the configuration may give without its leading slash. */
+  private[auth] def cookiePath(url: String): Path = Path.decode("/" + url.stripPrefix("/"))
 
 }
 
@@ -114,6 +127,132 @@ trait AuthServer[
           _ <- ZIO.foreachDiscard(tokens)(invalidateToken)
           _ <- logout()
         } yield Response.ok.addCookie(clearRefreshCookie(config))
+      },
+    ) ++ config.passkeys.fold(Routes.empty)(passkeyAuthRoutes(config, _))
+
+  /** The signed-in user, read from the session the bearer middleware provided. */
+  private def sessionUser: ZIO[Session[UserType, ConnectionId], AuthError, UserType] =
+    ZIO.serviceWithZIO[Session[UserType, ConnectionId]](session =>
+      ZIO.fromOption(session.user).orElseFail(NotAuthenticated),
+    )
+
+  /** Takes a pending passkey ceremony out of the store (a challenge works once, even when what follows fails), refusing
+    * one that is unknown, already used, too old, or for something else.
+    */
+  private def takeChallenge(
+    challenge: String,
+    purpose:   Purpose,
+    passkeys:  PasskeyConfig,
+  ): IO[PasskeyRefused, PasskeyChallengeStore.Entry] =
+    for {
+      entry <- passkeyChallengeStore.remove(challenge).someOrFail(PasskeyRefused("Unknown or used challenge"))
+      now   <- Clock.instant
+      _     <- ZIO.fail(PasskeyRefused("Challenge expired")).when(entry.createdAt.plus(passkeys.timeout).isBefore(now))
+      _     <- ZIO.fail(PasskeyRefused("Challenge for another ceremony")).when(entry.purpose != purpose)
+    } yield entry
+
+  private def passkeyInfo(credential: PasskeyCredential[UserPK]): PasskeyInfo =
+    PasskeyInfo(
+      id = credential.credentialId,
+      name = credential.name,
+      createdAt = credential.createdAt.toEpochMilli,
+      lastUsedAt = credential.lastUsedAt.map(_.toEpochMilli),
+      transports = credential.transports.toList.sorted,
+    )
+
+  /** Adding, listing and removing the signed-in user's passkeys (#13). Behind the bearer middleware, with the other
+    * [[authRoutes]].
+    *
+    *   - POST passkeyRegisterBeginUrl: the options for `navigator.credentials.create`, with a fresh challenge.
+    *   - POST passkeyRegisterFinishUrl: verifies the new credential ([[PasskeyRegistrationRequest]]), stores it
+    *     ([[storePasskey]]) and answers it as a [[PasskeyInfo]]; 400 if refused.
+    *   - GET passkeysUrl: the user's passkeys ([[PasskeyInfo]]).
+    *   - DELETE passkeysUrl/{id}: removes one of them ([[removePasskey]]) and answers the ones left; 404 if the user
+    *     has none by that id.
+    */
+  private def passkeyAuthRoutes(
+    config:   AuthConfig,
+    passkeys: PasskeyConfig,
+  ): Routes[AuthConfig & Session[UserType, ConnectionId], AuthError] =
+    Routes(
+      Method.POST / config.passkeyRegisterBeginUrl -> handler { (_: Request) =>
+        for {
+          user      <- sessionUser
+          existing  <- passkeysByUser(getPK(user))
+          challenge <- WebAuthn.newChallenge
+          now       <- Clock.instant
+          userKey = getPK(user).toJson
+          _ <- passkeyChallengeStore.put(
+            challenge,
+            PasskeyChallengeStore.Entry(now, Purpose.Registration, Some(userKey)),
+          )
+        } yield json(
+          WebAuthn.creationOptions(
+            passkeys,
+            challenge,
+            WebAuthn.userHandle(config.secretKey.key, userKey),
+            passkeyUserName(user),
+            passkeyDisplayName(user),
+            existing,
+          ),
+        )
+      },
+      Method.POST / config.passkeyRegisterFinishUrl -> handler { (req: Request) =>
+        (for {
+          user <- sessionUser
+          body <- req.body.as[PasskeyRegistrationRequest]
+          name = body.name.trim
+          _ <- ZIO
+            .fail(PasskeyRefused("Bad passkey name"))
+            .when(name.isEmpty || name.length > passkeyNameMaxLength)
+          registration <- WebAuthn.parseRegistration(body.credential.toJson)
+          challenge    <- WebAuthn.challengeOf(registration)
+          entry        <- takeChallenge(challenge, Purpose.Registration, passkeys)
+          // The ceremony this user began, not one begun in someone else's session.
+          _ <- ZIO
+            .fail(PasskeyRefused("Challenge for another user"))
+            .unless(entry.user.contains(getPK(user).toJson))
+          created  <- WebAuthn.verifyRegistration(registration, passkeys, challenge)
+          existing <- passkeyByCredentialId(created.credentialId)
+          _        <- ZIO.fail(PasskeyRefused("Credential already registered")).when(existing.isDefined)
+          now      <- Clock.instant
+          credential = PasskeyCredential(
+            credentialId = created.credentialId,
+            userPK = getPK(user),
+            publicKey = created.publicKey,
+            signatureCount = created.signatureCount,
+            transports = created.transports,
+            name = name,
+            createdAt = now,
+            lastUsedAt = None,
+          )
+          _ <- storePasskey(credential)
+        } yield json(passkeyInfo(credential))).catchSome { case e: PasskeyRefused =>
+          ZIO
+            .logDebug(s"A passkey registration was refused: ${e.getMessage}").as(
+              Response.badRequest("Passkey not added"),
+            )
+        }
+      },
+      Method.GET / config.passkeysUrl -> handler { (_: Request) =>
+        for {
+          user  <- sessionUser
+          found <- passkeysByUser(getPK(user))
+        } yield json(found.map(passkeyInfo))
+      },
+      Method.DELETE / config.passkeysUrl / string("id") -> handler {
+        (
+          id: String,
+          _:  Request,
+        ) =>
+          for {
+            user  <- sessionUser
+            found <- passkeyByCredentialId(id)
+            res <- found.filter(_.userPK == getPK(user)) match {
+              case Some(_) => removePasskey(id) *> passkeysByUser(getPK(user)).map(left => json(left.map(passkeyInfo)))
+              case None    => ZIO.succeed(Response.notFound)
+            }
+          } yield res
       },
     )
 
@@ -196,6 +335,11 @@ trait AuthServer[
             logoutUrl = config.logoutUrl,
             refreshUrl = config.refreshUrl,
             whoAmIUrl = config.whoAmIUrl,
+            passkeyLoginBeginUrl = config.passkeys.fold("")(_ => config.passkeyLoginBeginUrl),
+            passkeyLoginFinishUrl = config.passkeys.fold("")(_ => config.passkeyLoginFinishUrl),
+            passkeyRegisterBeginUrl = config.passkeys.fold("")(_ => config.passkeyRegisterBeginUrl),
+            passkeyRegisterFinishUrl = config.passkeys.fold("")(_ => config.passkeyRegisterFinishUrl),
+            passkeysUrl = config.passkeys.fold("")(_ => config.passkeysUrl),
           ).toJson,
         ),
       ),
@@ -228,7 +372,88 @@ trait AuthServer[
           fresh  <- addTokens(Session(user, claims.conn), Response.ok, Some(claims.session))
         } yield fresh
       },
-    ) ++ oauthRoutes
+    ) ++ oauthRoutes ++ config.passkeys.fold(Routes.empty)(passkeySignInRoutes(config, _))
+
+  /** Signing in with a passkey (#13).
+    *
+    *   - POST passkeyLoginBeginUrl: the options for `navigator.credentials.get`, with a fresh challenge, which a
+    *     short-lived HttpOnly cookie binds to this browser (login CSRF, as for OAuth).
+    *   - POST passkeyLoginFinishUrl: `{"credential": <AuthenticationResponseJSON>, "connectionId": ...}`. Verifies the
+    *     assertion against the stored credential, checks the user may have a session, records the new signature
+    *     counter, and starts a session as a password sign-in does: the user as JSON, the access token in the
+    *     Authorization header, the refresh token in its cookie. 401 if refused.
+    */
+  private def passkeySignInRoutes(
+    config:   AuthConfig,
+    passkeys: PasskeyConfig,
+  ): Routes[AuthConfig, AuthError] = {
+    def challengeCookie(
+      content: String,
+      maxAge:  Duration,
+    ): Cookie.Response =
+      Cookie.Response(
+        name = config.passkeyChallengeCookieName,
+        content = content,
+        maxAge = Some(maxAge),
+        domain = None,
+        path = Some(cookiePath(config.passkeyLoginFinishUrl)),
+        isSecure = config.secureCookie,
+        isHttpOnly = true,
+        sameSite = Some(SameSite.Strict),
+      )
+
+    Routes(
+      Method.POST / config.passkeyLoginBeginUrl -> handler { (_: Request) =>
+        for {
+          challenge <- WebAuthn.newChallenge
+          now       <- Clock.instant
+          _         <- passkeyChallengeStore.put(challenge, PasskeyChallengeStore.Entry(now, Purpose.SignIn, None))
+        } yield json(WebAuthn.requestOptions(passkeys, challenge))
+          .addCookie(challengeCookie(challenge, passkeys.timeout))
+      },
+      Method.POST / config.passkeyLoginFinishUrl -> handler { (req: Request) =>
+        case class PasskeySignIn(
+          credential:   Json,
+          connectionId: Option[ConnectionId],
+        )
+        given JsonDecoder[PasskeySignIn] = JsonDecoder.derived
+
+        (for {
+          body           <- req.body.as[PasskeySignIn]
+          authentication <- WebAuthn.parseAuthentication(body.credential.toJson)
+          challenge      <- WebAuthn.challengeOf(authentication)
+          // Login CSRF: only the browser that began this sign-in holds the challenge's cookie.
+          cookie = req.cookie(config.passkeyChallengeCookieName).map(_.content)
+          _ <- ZIO
+            .fail(PasskeyRefused("The sign-in wasn't begun in this browser"))
+            .unless(cookie.exists(c => MessageDigest.isEqual(c.getBytes(UTF_8), challenge.getBytes(UTF_8))))
+          _            <- takeChallenge(challenge, Purpose.SignIn, passkeys)
+          credentialId <- WebAuthn.credentialIdOf(authentication)
+          stored       <- passkeyByCredentialId(credentialId).someOrFail(PasskeyRefused("Unknown credential"))
+          // A discoverable credential returns the user handle it was made with: it must be this credential's user's.
+          _ <- ZIO
+            .fail(PasskeyRefused("User handle doesn't match the credential"))
+            .when(
+              WebAuthn
+                .userHandleOf(authentication)
+                .exists(h => !MessageDigest.isEqual(h, WebAuthn.userHandle(config.secretKey.key, stored.userPK.toJson))),
+            )
+          user    <- userByPK(stored.userPK).someOrFail(PasskeyRefused("Passkey of no account"))
+          _       <- ZIO.fail(PasskeyRefused("Account can't have a session")).unless(mayHaveSession(user))
+          counter <- WebAuthn.verifyAuthentication(authentication, stored, passkeys, challenge)
+          now     <- Clock.instant
+          // Recorded only if no other sign-in recorded a use since `stored` was read: of two assertions from a cloned
+          // authenticator verified against the same counter, only the first starts a session.
+          recorded <- updatePasskeyUse(credentialId, stored.signatureCount, counter, now)
+          _        <- ZIO.fail(PasskeyRefused("Passkey used concurrently")).unless(recorded)
+          res      <- addTokens(Session(user, body.connectionId), Response.json(user.toJson))
+        } yield res.addCookie(challengeCookie("", Duration.Zero))).catchSome { case e: PasskeyRefused =>
+          ZIO.logDebug(s"A passkey sign-in was refused: ${e.getMessage}") *>
+            ZIO.succeed(Response.unauthorized("Could not sign in with that passkey"))
+        }
+      },
+    )
+  }
 
   /** OAuth routes for login and callback
     *
@@ -446,6 +671,59 @@ trait AuthServer[
     * nothing.
     */
   def endAllSessions(userPK: UserPK): IO[AuthError, Unit] = ZIO.unit
+
+  // Passkeys (#13). The defaults store nothing and find nothing, so no passkey can be added or used until these are
+  // implemented (and AuthConfig.passkeys is set).
+
+  /** The name the browser shows for the user's passkeys (e.g. their email). Default: their key, as JSON; override it.
+    */
+  def passkeyUserName(user: UserType): String = getPK(user).toJson
+
+  /** The user's name as the browser shows it beside [[passkeyUserName]]. Default: [[passkeyUserName]]. */
+  def passkeyDisplayName(user: UserType): String = passkeyUserName(user)
+
+  /** Stores a newly registered passkey. Its `credentialId` is unique (the library has checked no other is stored).
+    * Default: fails, so passkeys can't be added.
+    */
+  def storePasskey(credential: PasskeyCredential[UserPK]): IO[AuthError, Unit] =
+    ZIO.fail(AuthError("Passkeys not implemented. Override the passkey hooks in your AuthServer implementation."))
+
+  /** The passkey with this credential id (Base64url), whoever's it is. Default: none. */
+  def passkeyByCredentialId(credentialId: String): IO[AuthError, Option[PasskeyCredential[UserPK]]] = ZIO.none
+
+  /** The user's passkeys. Default: none. */
+  def passkeysByUser(userPK: UserPK): IO[AuthError, List[PasskeyCredential[UserPK]]] = ZIO.succeed(Nil)
+
+  /** Records a sign-in with a passkey, as one atomic compare-and-set: if the stored signature counter is still
+    * `previousCount` (the one the sign-in was verified against), store `signatureCount` and `usedAt` and answer true;
+    * otherwise change nothing and answer false, and the sign-in is refused. In SQL, for example:
+    * `UPDATE passkeys SET signature_count = ?, last_used_at = ? WHERE credential_id = ? AND signature_count = ?`, true
+    * if it updated a row.
+    *
+    * A plain read-then-write would let two assertions from a cloned authenticator, verified against the same counter at
+    * the same time, both sign in. Default: records nothing and answers true (and so a counter that never goes up, which
+    * leaves authenticators that do count refused from their second use).
+    */
+  def updatePasskeyUse(
+    credentialId:   String,
+    previousCount:  Long,
+    signatureCount: Long,
+    usedAt:         Instant,
+  ): IO[AuthError, Boolean] = ZIO.succeed(true)
+
+  /** Removes a passkey (the user asked to, and it is theirs). Default: nothing. */
+  def removePasskey(credentialId: String): IO[AuthError, Unit] = ZIO.unit
+
+  lazy private val defaultPasskeyChallengeStore: PasskeyChallengeStore =
+    PasskeyChallengeStore.InMemory(
+      Unsafe.unsafe(implicit unsafe => Ref.unsafe.make(Map.empty[String, PasskeyChallengeStore.Entry])),
+      passkeyChallengeRetention,
+    )
+
+  /** Where passkey challenges wait between a ceremony's begin and finish. Default: in this process's memory; override
+    * it with a shared store when several servers answer for one site.
+    */
+  def passkeyChallengeStore: PasskeyChallengeStore = defaultPasskeyChallengeStore
 
   // OAuth Methods (with default implementations that indicate OAuth is not configured)
 
