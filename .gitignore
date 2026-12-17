@@ -64,3 +64,4 @@ dist
 
 # npm (vite build for the server/js demo app)
 node_modules
+.claude/worktrees
