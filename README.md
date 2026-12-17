@@ -6,6 +6,8 @@ This project demonstrates how to implement authentication using `zio-http`. It i
 ### Key Features:
 - **Authentication**: Provides routes for login, logout, and token management.
 - **User Management**: Includes workflows for user creation and password setting.
+- **Passkeys**: Optional WebAuthn sign-in (verified by webauthn4j), and an *Add a passkey* flow for settings pages.
+- **OAuth**: Optional sign-in with Google, Discord and others.
 - **Frontend Integration**: Uses `scalajs-react` for the frontend, with a sample `LoginRouter` provided for easy integration.
 
 ## Usage

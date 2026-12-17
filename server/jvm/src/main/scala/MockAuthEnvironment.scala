@@ -21,6 +21,7 @@
 
 import auth.*
 import auth.oauth.{OAuthService, OAuthStateStore}
+import auth.passkey.{PasskeyConfig, PasskeyCredential}
 import zio.*
 import zio.json.{JsonDecoder, JsonEncoder}
 
@@ -34,7 +35,56 @@ object MockAuthEnvironment {
     invalidTokens: Ref[Set[String]],
     epochs:        Ref[Map[MockUserId, Long]],
     subjects:      Ref[List[(String, String)]],
+    passkeys:      Ref[Map[String, PasskeyCredential[MockUserId]]],
+    staleReads:    Ref[Map[String, PasskeyCredential[MockUserId]]],
   ) extends AuthServer[MockUser, MockUserId, MockConnectionId] {
+
+    override def passkeyUserName(user: MockUser): String = user.email
+
+    override def passkeyDisplayName(user: MockUser): String = user.name
+
+    override def storePasskey(credential: PasskeyCredential[MockUserId]): IO[AuthError, Unit] =
+      passkeys.update(_ + (credential.credentialId -> credential))
+
+    override def passkeyByCredentialId(credentialId: String): IO[AuthError, Option[PasskeyCredential[MockUserId]]] =
+      staleReads.modify(stale => (stale.get(credentialId), stale - credentialId)).flatMap {
+        case Some(credential) => ZIO.some(credential)
+        case None             => passkeys.get.map(_.get(credentialId))
+      }
+
+    override def passkeysByUser(userPK: MockUserId): IO[AuthError, List[PasskeyCredential[MockUserId]]] =
+      passkeys.get.map(_.values.filter(_.userPK == userPK).toList)
+
+    override def updatePasskeyUse(
+      credentialId:   String,
+      previousCount:  Long,
+      signatureCount: Long,
+      usedAt:         java.time.Instant,
+    ): IO[AuthError, Boolean] =
+      passkeys.modify(map =>
+        map.get(credentialId) match {
+          case Some(c) if c.signatureCount == previousCount =>
+            (true, map.updated(credentialId, c.copy(signatureCount = signatureCount, lastUsedAt = Some(usedAt))))
+          case _ => (false, map)
+        },
+      )
+
+    /** Test hook: the next lookup of this passkey answers `credential`, as a sign-in that read it before another
+      * sign-in recorded its use would see it.
+      */
+    def staleNextRead(credential: PasskeyCredential[MockUserId]): UIO[Unit] =
+      staleReads.update(_ + (credential.credentialId -> credential))
+
+    override def removePasskey(credentialId: String): IO[AuthError, Unit] = passkeys.update(_ - credentialId)
+
+    /** Test hook: set a stored passkey's signature counter, as if the authenticator had counted further. */
+    def setPasskeyCounter(
+      credentialId: String,
+      counter:      Long,
+    ): UIO[Unit] =
+      passkeys.update(map =>
+        map.get(credentialId).fold(map)(c => map.updated(credentialId, c.copy(signatureCount = counter))),
+      )
 
     override def sessionEpoch(user: MockUser): IO[AuthError, Long] = epochs.get.map(_.getOrElse(user.userId, 0L))
 
@@ -131,9 +181,17 @@ object MockAuthEnvironment {
 
   }
 
-  private val config = AuthConfig(secretKey = SecretKey("MOCK_SECRET_KEY"))
+  /** Passkeys for the tests: webauthn4j's emulated browser runs on http://example.com. */
+  val passkeyConfig: PasskeyConfig =
+    PasskeyConfig(rpId = "example.com", rpName = "zio-auth test", origins = Set("http://example.com"))
 
-  val mock: ULayer[AuthEnvironment[MockUser, MockUserId, MockConnectionId]] =
+  private val config = AuthConfig(secretKey = SecretKey("MOCK_SECRET_KEY"), passkeys = Some(passkeyConfig))
+
+  /** The mock environment shared by the specs that name it (ZIO Test builds a bootstrap layer once per layer value). */
+  val mock: ULayer[AuthEnvironment[MockUser, MockUserId, MockConnectionId]] = isolated
+
+  /** A mock environment of its own, for a spec whose tests must not see another's (or be seen by them). */
+  def isolated: ULayer[AuthEnvironment[MockUser, MockUserId, MockConnectionId]] =
     ZLayer.make[AuthEnvironment[MockUser, MockUserId, MockConnectionId]](
       ZLayer.succeed(config),
       OAuthService.live(), // No OAuth providers configured for test server
@@ -197,7 +255,17 @@ object MockAuthEnvironment {
           invalidTokens      <- Ref.make(Set.empty[String])
           epochs             <- Ref.make(Map.empty[MockUserId, Long])
           subjects           <- Ref.make(List.empty[(String, String)])
-        } yield MockAuthServer(users, confirmationEmails, invalidTokens, epochs, subjects): AuthServer[
+          passkeys           <- Ref.make(Map.empty[String, PasskeyCredential[MockUserId]])
+          staleReads         <- Ref.make(Map.empty[String, PasskeyCredential[MockUserId]])
+        } yield MockAuthServer(
+          users,
+          confirmationEmails,
+          invalidTokens,
+          epochs,
+          subjects,
+          passkeys,
+          staleReads,
+        ): AuthServer[
           MockUser,
           MockUserId,
           MockConnectionId,
