@@ -43,7 +43,7 @@ final case class AuthTexts(
   signInWithPasskey: String = "Sign in with a passkey",
   or:                String = "OR",
   emailAddress:      String = "Email Address",
-  emailPlaceholder:  String = "wizard@example.com",
+  emailPlaceholder:  String = "you@example.com",
   password:          String = "Password",
   forgotPassword:    String = "Forgot password?",
   login:             String = "Login",
@@ -55,7 +55,7 @@ final case class AuthTexts(
   resetIntro:    String = "Enter your email to receive a password reset link.",
   resetLinkSent: String = "Reset link sent",
   checkEmailForReset: String => String = email =>
-    s"Please check your email $email for instructions to reset your password. Make sure you check your SPAM folder!!!",
+    s"Check your email, $email, for instructions to reset your password. If it isn't there, look in your spam folder.",
   requestReset:         String = "Request Password Reset",
   rememberedPassword:   String = "Remembered your password?",
   signIn:               String = "Sign In",
@@ -65,15 +65,15 @@ final case class AuthTexts(
   resetPassword:        String = "Reset Password",
   // Registering, and confirming the registration
   createHeading:               String = "Create your account",
-  createIntro:                 String = "Join the ranks of adventurers in the realm.",
+  createIntro:                 String = "Create your account.",
   errorRequestingRegistration: String => String = error => s"Error requesting registration: $error",
   accountCreated: String =
-    "Account created successfully, please await for an email to confirm registration. Make sure you check your SPAM folder!!!",
+    "Your account was created. Watch for an email to confirm it; if it isn't there, look in your spam folder.",
   creationSubmitted: String = "Account Creation Submitted",
   checkEmailForConfirmation: String => String = email =>
-    s"Please check your email $email for instructions to validate your account creation. Make sure you check your SPAM folder!!!",
+    s"Check your email, $email, for instructions to confirm your account. If it isn't there, look in your spam folder.",
   name:              String = "Name",
-  namePlaceholder:   String = "MightyDM",
+  namePlaceholder:   String = "Your name",
   email:             String = "Email",
   register:          String = "Register",
   haveAccount:       String = "Already have an account?",

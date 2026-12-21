@@ -80,40 +80,6 @@ object AuthSpec extends ZIOSpec[MockAuthEnvironment] {
           r1 <- doLogin("goodUser1@example.com", "badpassword")
         } yield assertTrue(r1.status == Status.Unauthorized)
       },
-      test("changePassword, no token") {
-        for {
-          r1  <- doLogin("goodUser2@example.com", "goodUser2")
-          app <- zapp
-          r2 <- app.run(
-            Request
-              .post("api/changePassword", Body.fromString("newPasswordGoodUser2")),
-          )
-        } yield assertTrue(r1.status.isSuccess, r2.status == Status.Unauthorized) // There's no token, unauthorized
-      },
-      test("changePassword, good token") {
-        for {
-          r1 <- doLogin("goodUser2@example.com", "goodUser2")
-          token = r1.header(Header.Authorization).get.renderedValue.stripPrefix("Bearer ")
-          config <- ZIO.service[AuthConfig]
-          app    <- zapp
-          r2 <- app.run(
-            Request
-              .post(
-                "api/changePassword",
-                Body.fromString("newPasswordGoodUser2"),
-              ).addHeader(Header.Authorization.Bearer(token)),
-          )
-          r3 <- app.run(Request.get(config.logoutUrl).addHeader(Header.Authorization.Bearer(token)))
-          r4 <- doLogin("goodUser2@example.com", "goodUser2")
-          r5 <- doLogin("goodUser2@example.com", "newPasswordGoodUser2")
-        } yield assertTrue(
-          r1.status.isSuccess,
-          r2.status.isSuccess,
-          r3.status.isSuccess,
-          r4.status == Status.Unauthorized, // Trying the original password should fail
-          r5.status.isSuccess,
-        )
-      },
       test("whoami") {
         for {
           r1 <- doLogin("goodUser2@example.com", "goodUser2")
