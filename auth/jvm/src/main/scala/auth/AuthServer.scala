@@ -712,8 +712,11 @@ trait AuthServer[
 
   lazy private val defaultPasskeyChallengeStore: PasskeyChallengeStore =
     PasskeyChallengeStore.InMemory(
-      Unsafe.unsafe(implicit unsafe => Ref.unsafe.make(Map.empty[String, PasskeyChallengeStore.Entry])),
+      Unsafe.unsafe(implicit unsafe =>
+        Ref.unsafe.make(PasskeyChallengeStore.Pending(Map.empty, scala.collection.immutable.Queue.empty)),
+      ),
       passkeyChallengeRetention,
+      PasskeyChallengeStore.defaultCapacity,
     )
 
   /** Where passkey challenges wait between a ceremony's begin and finish. Default: in this process's memory; override
