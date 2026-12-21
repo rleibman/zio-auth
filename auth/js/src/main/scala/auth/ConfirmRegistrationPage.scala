@@ -27,10 +27,12 @@ import japgolly.scalajs.react.{CtorType, *}
 
 val ConfirmRegistrationPage = ScalaFnComponent
   .withHooks[(String, RouterCtl[LoginPages])]
+  .useContext(AuthTexts.context)
   .useState(None: Option[String]) // error
   .useEffectOnMountBy {
     (
       props,
+      _, // texts
       error,
     ) =>
       AuthClient
@@ -46,10 +48,11 @@ val ConfirmRegistrationPage = ScalaFnComponent
   .render(
     (
       props,
+      t,
       error,
     ) =>
       <.div(
-        <.h1("Account Activation"),
+        <.h1(t.activationHeading),
         <.p(^.className := "instructions", ""),
         <.div(
           ^.className := "form-container",
@@ -57,18 +60,18 @@ val ConfirmRegistrationPage = ScalaFnComponent
             ^.onSubmit ==> { _ => Callback.empty }, // Nothing to do
             error.value.fold {
               VdomArray(
-                <.h2(^.key := "a", "Account Activated"),
+                <.h2(^.key := "a", t.activated),
                 <.div(
                   ^.key := "b",
-                  s"You're ready to ",
+                  t.readyTo,
                   <.a(
                     ^.href := "login",
                     ^.onClick ==> { e => e.preventDefaultCB >> props._2.set(LoginPages.Login) },
-                    "Log in.",
+                    t.logIn,
                   ),
                 ),
               )
-            }(e => VdomArray(<.h2(^.key := "c", "Account Creation Failed"), <.div(^.key := "d", e))),
+            }(e => VdomArray(<.h2(^.key := "c", t.creationFailed), <.div(^.key := "d", e))),
           ),
         ),
       ),

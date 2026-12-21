@@ -31,6 +31,7 @@ import japgolly.scalajs.react.{CtorType, *}
 
 val RequestRegistrationPage: Component[RouterCtl[LoginPages], CtorType.Props] = ScalaFnComponent
   .withHooks[RouterCtl[LoginPages]]
+  .useContext(AuthTexts.context)
   .useState(ClientAuthConfig())
   .useState(UserRegistrationRequest())
   .useState("") // Repeat password
@@ -39,6 +40,7 @@ val RequestRegistrationPage: Component[RouterCtl[LoginPages], CtorType.Props] = 
   .useEffectOnMountBy {
     (
       _,
+      _, // texts
       config,
       _, // Request
       _, // Repeat password
@@ -53,6 +55,7 @@ val RequestRegistrationPage: Component[RouterCtl[LoginPages], CtorType.Props] = 
   .render(
     (
       ctl,
+      t,
       config,
       state,
       repeatPassword,
@@ -60,8 +63,8 @@ val RequestRegistrationPage: Component[RouterCtl[LoginPages], CtorType.Props] = 
       error,
     ) =>
       <.div(
-        <.h1("Create your account"),
-        <.p(^.className := "instructions", "Join the ranks of adventurers in the realm."),
+        <.h1(t.createHeading),
+        <.p(^.className := "instructions", t.createIntro),
         <.div(
           ^.className := "form-container",
           <.form(
@@ -72,18 +75,16 @@ val RequestRegistrationPage: Component[RouterCtl[LoginPages], CtorType.Props] = 
                   state.value.email,
                   state.value.password,
                   repeatPassword.value,
+                  t.validation,
                 )
 
               e.preventDefaultCB >> (validated match {
                 case Validated.Valid(a) =>
                   AuthClient
-                    .requestRegistration(a).map(r =>
+                    .requestRegistration(a.copy(language = t.language)).map(r =>
                       r.fold(
-                        e => error.modState(_ => Some(s"Error requesting registration: $e")),
-                        _ =>
-                          error.modState(_ =>
-                            Some("Account created successfully, please await for an email to confirm registration. Make sure you check your SPAM folder!!!"),
-                          ) >> sent.modState(_ => true),
+                        e => error.modState(_ => Some(t.errorRequestingRegistration(e))),
+                        _ => error.modState(_ => Some(t.accountCreated)) >> sent.modState(_ => true),
                       ),
                     ).completeWith(_.get)
                 case Validated.Invalid(errors) =>
@@ -93,20 +94,21 @@ val RequestRegistrationPage: Component[RouterCtl[LoginPages], CtorType.Props] = 
             },
             if (sent.value) {
               VdomArray(
-                <.h2(^.key := "a", "Account Creation Submitted"),
+                <.h2(^.key := "a", t.creationSubmitted),
                 <.div(
                   ^.key := "b",
-                  s"Please check your email ${state.value.email} for instructions to validate your account creation. Make sure you check your SPAM folder!!!",
+                  t.checkEmailForConfirmation(state.value.email),
                 ),
               )
             } else {
               VdomArray(
                 <.div(
                   ^.key := "c",
-                  <.label("Name", ^.`for` := "name"),
+                  <.label(t.name, ^.`for` := "name"),
                   <.input(
+                    ^.id          := "name",
                     ^.name        := "name",
-                    ^.placeholder := "MightyDM",
+                    ^.placeholder := t.namePlaceholder,
                     ^.required    := true,
                     ^.`type`      := "text",
                     ^.onChange ==> { (e: ReactEventFromInput) => state.modState(_.copy(name = e.target.value)) },
@@ -114,10 +116,11 @@ val RequestRegistrationPage: Component[RouterCtl[LoginPages], CtorType.Props] = 
                 ),
                 <.div(
                   ^.key := "d",
-                  <.label("Email", ^.`for` := "email"),
+                  <.label(t.email, ^.`for` := "email"),
                   <.input(
+                    ^.id          := "email",
                     ^.name        := "email",
-                    ^.placeholder := "wizard@example.com",
+                    ^.placeholder := t.emailPlaceholder,
                     ^.required    := true,
                     ^.`type`      := "email",
                     ^.onChange ==> { (e: ReactEventFromInput) => state.modState(_.copy(email = e.target.value)) },
@@ -125,8 +128,9 @@ val RequestRegistrationPage: Component[RouterCtl[LoginPages], CtorType.Props] = 
                 ),
                 <.div(
                   ^.key := "e",
-                  <.label("Password", ^.`for` := "password"),
+                  <.label(t.password, ^.`for` := "password"),
                   <.input(
+                    ^.id          := "password",
                     ^.name        := "password",
                     ^.placeholder := "••••••••",
                     ^.`type`      := "password",
@@ -135,25 +139,26 @@ val RequestRegistrationPage: Component[RouterCtl[LoginPages], CtorType.Props] = 
                 ),
                 <.div(
                   ^.key := "f",
-                  <.label("Repeat Password", ^.`for` := "repeatPassword"),
+                  <.label(t.repeatPassword, ^.`for` := "repeatPassword"),
                   <.input(
+                    ^.id          := "repeatPassword",
                     ^.name        := "repeatPassword",
                     ^.placeholder := "••••••••",
                     ^.`type`      := "password",
                     ^.onChange ==> { (e: ReactEventFromInput) => repeatPassword.modState(_ => e.target.value) },
                   ),
                 ),
-                <.div(^.key := "g", <.button(^.`type` := "submit", "Register")),
+                <.div(^.key := "g", <.button(^.`type` := "submit", t.register)),
                 <.div(^.key := "h", error.value.fold(EmptyVdom)(e => <.div(^.className := "error", e))),
               )
             },
           ),
           <.div(
             ^.className := "other-instructions",
-            "Already have an account?",
+            t.haveAccount,
             <.a(
               ^.marginLeft := 5.px,
-              "Sign In",
+              t.signIn,
               ^.href := config.value.loginUrl,
               ^.onClick ==> { e => e.preventDefaultCB >> ctl.set(LoginPages.Login) },
             ),

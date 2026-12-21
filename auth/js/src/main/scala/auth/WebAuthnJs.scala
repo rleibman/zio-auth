@@ -126,16 +126,19 @@ private[auth] object WebAuthnJs {
     }
 
   /** What to tell the user when the browser's API failed: most often they cancelled, or took too long. */
-  def describe(error: Throwable): String = {
+  def describe(
+    error: Throwable,
+    texts: AuthTexts = AuthTexts.english,
+  ): String = {
     val name = error match {
       case js.JavaScriptException(e) if js.typeOf(e) == "object" && e != null =>
         e.asInstanceOf[js.Dynamic].name.asInstanceOf[js.UndefOr[String]].toOption
       case _ => None
     }
     name match {
-      case Some("NotAllowedError")   => "The passkey request was cancelled or timed out."
-      case Some("InvalidStateError") => "This device already has a passkey for your account."
-      case _                         => "Your browser couldn't use a passkey just now."
+      case Some("NotAllowedError")   => texts.passkeyCancelled
+      case Some("InvalidStateError") => texts.passkeyAlreadyOnDevice
+      case _                         => texts.passkeyFailed
     }
   }
 

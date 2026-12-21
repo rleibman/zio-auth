@@ -32,11 +32,12 @@ object PasswordRecoveryNewPasswordRequest {
     confirmationCode: String,
     password:         String,
     repeatPassword:   String,
+    texts:            AuthValidationTexts = AuthValidationTexts.english,
   ): ValidatedNec[String, PasswordRecoveryNewPasswordRequest] = {
     val passwordVal =
-      if (password.length >= 8) password.validNec else "Password must be at least 8 characters long".invalidNec
+      if (password.length >= 8) password.validNec else texts.passwordTooShort.invalidNec
     val repeatPasswordVal =
-      if (repeatPassword == password) repeatPassword.validNec else "Passwords do not match".invalidNec
+      if (repeatPassword == password) repeatPassword.validNec else texts.passwordsDoNotMatch.invalidNec
 
     (
       passwordVal,

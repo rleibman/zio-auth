@@ -60,12 +60,21 @@ object PasskeyChallengeStore {
     user:      Option[String],
   )
 
-  /** Challenges in this process's memory. Expired ones are dropped whenever one is added, so nothing needs to run in
-    * the background, and the store can't grow past what `lifetime` lets accumulate.
+  /** The challenges waiting, and the order they came in (oldest first), so expired ones are dropped from the front. */
+  final case class Pending(
+    entries: Map[String, Entry],
+    order:   scala.collection.immutable.Queue[(String, Instant)],
+  )
+
+  /** Challenges in this process's memory. Expired ones are dropped from the front of the arrival order whenever one is
+    * added, in amortised constant time, so nothing needs to run in the background. At most `capacity` wait at once:
+    * past it the oldest goes, so a flood of ceremonies begun and never finished can't grow the heap without bound (it
+    * can only push out older pending ceremonies, which their browsers then begin again).
     */
   final case class InMemory(
-    store:    Ref[Map[String, Entry]],
+    store:    Ref[Pending],
     lifetime: Duration,
+    capacity: Int,
   ) extends PasskeyChallengeStore {
 
     override def put(
@@ -73,15 +82,50 @@ object PasskeyChallengeStore {
       entry:     Entry,
     ): UIO[Unit] =
       Clock.instant.flatMap { now =>
-        store.update(_.filter { case (_, e) => e.createdAt.plus(lifetime).isAfter(now) } + (challenge -> entry))
+        store.update { pending =>
+          val added =
+            Pending(pending.entries + (challenge -> entry), pending.order.enqueue(challenge -> entry.createdAt))
+          InMemory.trimmed(added, now, lifetime, capacity)
+        }
       }
 
     override def remove(challenge: String): UIO[Option[Entry]] =
-      store.modify(map => (map.get(challenge), map - challenge))
+      store.modify(p => (p.entries.get(challenge), p.copy(entries = p.entries - challenge)))
 
   }
 
-  def inMemory(lifetime: Duration): UIO[PasskeyChallengeStore] =
-    Ref.make(Map.empty[String, Entry]).map(InMemory(_, lifetime))
+  object InMemory {
+
+    /** Drops, from the front, what has expired, what was already taken out, and what is past `capacity`. */
+    @scala.annotation.tailrec
+    def trimmed(
+      pending:  Pending,
+      now:      Instant,
+      lifetime: Duration,
+      capacity: Int,
+    ): Pending =
+      pending.order.dequeueOption match {
+        case Some(((challenge, createdAt), rest)) =>
+          val gone = !pending.entries.get(challenge).exists(_.createdAt == createdAt)
+          val expired = !createdAt.plus(lifetime).isAfter(now)
+          if (gone) trimmed(pending.copy(order = rest), now, lifetime, capacity)
+          else if (expired || pending.entries.size > capacity)
+            trimmed(Pending(pending.entries - challenge, rest), now, lifetime, capacity)
+          else pending
+        case None => pending
+      }
+
+  }
+
+  /** The most challenges [[inMemory]] keeps waiting at once, by default. */
+  val defaultCapacity: Int = 10000
+
+  def inMemory(
+    lifetime: Duration,
+    capacity: Int = defaultCapacity,
+  ): UIO[PasskeyChallengeStore] =
+    Ref
+      .make(Pending(Map.empty, scala.collection.immutable.Queue.empty))
+      .map(InMemory(_, lifetime, capacity))
 
 }

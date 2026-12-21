@@ -26,10 +26,18 @@ import cats.implicits.given
 import cats.syntax.all.given
 import zio.json.*
 
+/** Asks for an account.
+  *
+  * @param language
+  *   the language the registering browser shows (e.g. `es`): there is no account yet whose language the application
+  *   could read, so it can write the confirmation email, and keep the new account's language, from this; none: the
+  *   application decides (older clients send none)
+  */
 case class UserRegistrationRequest(
   name:     String = "",
   email:    String = "",
   password: String = "",
+  language: Option[String] = None,
 )
 
 object UserRegistrationRequest {
@@ -39,16 +47,17 @@ object UserRegistrationRequest {
     email:          String,
     password:       String,
     repeatPassword: String,
+    texts:          AuthValidationTexts = AuthValidationTexts.english,
   ): ValidatedNec[String, UserRegistrationRequest] = {
     val userNameVal =
-      if (name.matches("^[a-zA-Z0-9 ]+$")) name.validNec else "Username cannot contain special characters".invalidNec
+      if (name.matches("^[a-zA-Z0-9 ]+$")) name.validNec else texts.nameSpecialCharacters.invalidNec
     val emailVal =
       if (email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$")) email.validNec
-      else "Invalid email format".invalidNec
+      else texts.invalidEmail.invalidNec
     val passwordVal =
-      if (password.length >= 8) password.validNec else "Password must be at least 8 characters long".invalidNec
+      if (password.length >= 8) password.validNec else texts.passwordTooShort.invalidNec
     val repeatPasswordVal =
-      if (repeatPassword == password) repeatPassword.validNec else "Passwords do not match".invalidNec
+      if (repeatPassword == password) repeatPassword.validNec else texts.passwordsDoNotMatch.invalidNec
     (
       userNameVal,
       emailVal,

@@ -50,11 +50,13 @@ object AddPasskey {
 
   val component = ScalaFnComponent
     .withHooks[Props]
+    .useContext(AuthTexts.context)
     .useState(ClientAuthConfig())
     .useState(State())
     .useEffectOnMountBy {
       (
         _,
+        _, // texts
         config,
         _,
       ) =>
@@ -63,12 +65,13 @@ object AddPasskey {
     .render {
       (
         props,
+        t,
         config,
         state,
       ) =>
         if (!config.value.passkeysEnabled) EmptyVdom
         else if (!AuthClient.passkeysSupported)
-          <.div(^.className := "auth-add-passkey", "This browser can't make passkeys.")
+          <.div(^.className := "auth-add-passkey", t.cantMakePasskeys)
         else
           <.form(
             ^.className := "auth-add-passkey",
@@ -77,19 +80,19 @@ object AddPasskey {
               e.preventDefaultCB >>
                 state.modState(_.copy(busy = true, error = None, success = None)) >>
                 AuthClient
-                  .addPasskey(name)
+                  .addPasskey(name, t)
                   .map {
                     case Left(error) => state.modState(_.copy(busy = false, error = Some(error)))
                     case Right(info) =>
-                      state.setState(State(success = Some(s"Passkey \"${info.name}\" added."))) >> props.onAdded(info)
+                      state.setState(State(success = Some(t.passkeyAdded(info.name)))) >> props.onAdded(info)
                   }
                   .completeWith(_.get)
             },
-            <.label("Passkey name", ^.`for` := "passkeyName"),
+            <.label(t.passkeyName, ^.`for` := "passkeyName"),
             <.input(
               ^.id          := "passkeyName",
               ^.name        := "passkeyName",
-              ^.placeholder := "e.g. My laptop",
+              ^.placeholder := t.passkeyNamePlaceholder,
               ^.required    := true,
               ^.maxLength   := 100,
               ^.value       := state.value.name,
@@ -98,7 +101,7 @@ object AddPasskey {
                 state.modState(_.copy(name = value))
               },
             ),
-            <.button(^.`type` := "submit", ^.disabled := state.value.busy, "Add a passkey"),
+            <.button(^.`type` := "submit", ^.disabled := state.value.busy, t.addPasskey),
             state.value.error.fold(EmptyVdom)(e => <.div(^.className := "error", e)),
             state.value.success.fold(EmptyVdom)(m => <.div(^.className := "success", m)),
           )

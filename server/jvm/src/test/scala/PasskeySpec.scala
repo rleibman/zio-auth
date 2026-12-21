@@ -319,8 +319,12 @@ object PasskeySpec extends ZIOSpec[MockAuthEnvironment] {
           token   <- passwordToken(u)
           options <- beginRegistration(token)
           _       <- create(platform, options)
+          server  <- mockServer
+          before  <- server.refusedSignIns.get
           r       <- signIn(platform)
-        } yield assertTrue(r.status == Status.Unauthorized, accessToken(r).isEmpty)
+          after   <- server.refusedSignIns.get
+          // An unknown credential names no account: there is no one to tell.
+        } yield assertTrue(r.status == Status.Unauthorized, accessToken(r).isEmpty, after == before)
       },
       test("a sign-in from another origin is refused") {
         for {
@@ -329,7 +333,9 @@ object PasskeySpec extends ZIOSpec[MockAuthEnvironment] {
           _        <- register(platform, u)
           _        <- ZIO.succeed(platform.setOrigin(Origin("http://evil.example")))
           r        <- signIn(platform)
-        } yield assertTrue(r.status == Status.Unauthorized)
+          server   <- mockServer
+          refused  <- server.refusedSignIns.get
+        } yield assertTrue(r.status == Status.Unauthorized, refused.headOption.exists(_._1 == u.userId))
       },
       test("a registration from another origin is refused") {
         for {
@@ -400,11 +406,13 @@ object PasskeySpec extends ZIOSpec[MockAuthEnvironment] {
           stored   <- server.passkeysByUser(u.userId)
           _        <- ZIO.foreachDiscard(stored)(c => server.setPasskeyCounter(c.credentialId, c.signatureCount + 1000))
           third    <- signIn(platform)
+          refused  <- server.refusedSignIns.get
         } yield assertTrue(
           first.status.isSuccess,
           second.status.isSuccess,
           stored.forall(_.signatureCount > 0),
           third.status == Status.Unauthorized,
+          refused.exists(_._1 == u.userId),
         )
       },
       test("of two sign-ins verified against the same counter (a cloned authenticator, at once), only one gets in") {

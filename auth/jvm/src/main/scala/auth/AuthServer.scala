@@ -270,11 +270,8 @@ trait AuthServer[
             for {
               code <- issueCode(user, TokenType.LostPasswordCode, config.codeExpirationHours)
               confirmUrl = s"${config.passwordRecoveryUrl}?code=$code"
-              _ <- sendEmail(
-                "Password Recovery Request",
-                getEmailBodyHtml(user, UserCodePurpose.LostPassword, confirmUrl),
-                user,
-              )
+              written <- email(AuthEmail.RecoverPassword(confirmUrl), user, parsed.language)
+              _       <- sendEmail(written.subject, written.body, user)
             } yield ()
           }
         } yield Response.status(Status.NoContent)
@@ -304,17 +301,16 @@ trait AuthServer[
             case Some(_) if config.revealExistingEmailOnRegistration =>
               ZIO.fail(EmailAlreadyExists("That email address is already registered"))
             case Some(user) =>
-              sendEmail("Registration attempt", getAccountExistsEmailBodyHtml(user), user)
+              email(AuthEmail.AccountExists, user, parsed.language).flatMap(written =>
+                sendEmail(written.subject, written.body, user),
+              )
             case None =>
               for {
-                user <- createUser(validated.name, validated.email, validated.password)
+                user <- createUser(validated.name, validated.email, validated.password, parsed.language)
                 code <- issueCode(user, TokenType.NewUserCode, config.codeExpirationHours)
                 confirmUrl = s"${config.confirmRegistrationUrl}?code=$code"
-                _ <- sendEmail(
-                  "User creation confirmation",
-                  getEmailBodyHtml(user, UserCodePurpose.NewUser, confirmUrl),
-                  user,
-                )
+                written <- email(AuthEmail.ConfirmRegistration(confirmUrl), user, parsed.language)
+                _       <- sendEmail(written.subject, written.body, user)
               } yield ()
           }
         } yield Response.status(Status.NoContent),
@@ -430,23 +426,32 @@ trait AuthServer[
           _            <- takeChallenge(challenge, Purpose.SignIn, passkeys)
           credentialId <- WebAuthn.credentialIdOf(authentication)
           stored       <- passkeyByCredentialId(credentialId).someOrFail(PasskeyRefused("Unknown credential"))
-          // A discoverable credential returns the user handle it was made with: it must be this credential's user's.
-          _ <- ZIO
-            .fail(PasskeyRefused("User handle doesn't match the credential"))
-            .when(
-              WebAuthn
-                .userHandleOf(authentication)
-                .exists(h => !MessageDigest.isEqual(h, WebAuthn.userHandle(config.secretKey.key, stored.userPK.toJson))),
-            )
-          user    <- userByPK(stored.userPK).someOrFail(PasskeyRefused("Passkey of no account"))
-          _       <- ZIO.fail(PasskeyRefused("Account can't have a session")).unless(mayHaveSession(user))
-          counter <- WebAuthn.verifyAuthentication(authentication, stored, passkeys, challenge)
-          now     <- Clock.instant
-          // Recorded only if no other sign-in recorded a use since `stored` was read: of two assertions from a cloned
-          // authenticator verified against the same counter, only the first starts a session.
-          recorded <- updatePasskeyUse(credentialId, stored.signatureCount, counter, now)
-          _        <- ZIO.fail(PasskeyRefused("Passkey used concurrently")).unless(recorded)
-          res      <- addTokens(Session(user, body.connectionId), Response.json(user.toJson))
+          // From here the credential names an account: a refusal is told to it (by `passkeySignInRefused`), so a probe or a
+          // cloned authenticator failing verification leaves a trace the account's owner can see.
+          res <- (for {
+            // A discoverable credential returns the user handle it was made with: it must be this credential's user's.
+            _ <- ZIO
+              .fail(PasskeyRefused("User handle doesn't match the credential"))
+              .when(
+                WebAuthn
+                  .userHandleOf(authentication)
+                  .exists(h =>
+                    !MessageDigest.isEqual(h, WebAuthn.userHandle(config.secretKey.key, stored.userPK.toJson)),
+                  ),
+              )
+            user    <- userByPK(stored.userPK).someOrFail(PasskeyRefused("Passkey of no account"))
+            _       <- ZIO.fail(PasskeyRefused("Account can't have a session")).unless(mayHaveSession(user))
+            counter <- WebAuthn.verifyAuthentication(authentication, stored, passkeys, challenge)
+            now     <- Clock.instant
+            // Recorded only if no other sign-in recorded a use since `stored` was read: of two assertions from a cloned
+            // authenticator verified against the same counter, only the first starts a session.
+            recorded <- updatePasskeyUse(credentialId, stored.signatureCount, counter, now)
+            _        <- ZIO.fail(PasskeyRefused("Passkey used concurrently")).unless(recorded)
+            res      <- addTokens(Session(user, body.connectionId), Response.json(user.toJson))
+          } yield res).tapError {
+            case e: PasskeyRefused => passkeySignInRefused(stored.userPK, e.message)
+            case _ => ZIO.unit
+          }
         } yield res.addCookie(challengeCookie("", Duration.Zero))).catchSome { case e: PasskeyRefused =>
           ZIO.logDebug(s"A passkey sign-in was refused: ${e.getMessage}") *>
             ZIO.succeed(Response.unauthorized("Could not sign in with that passkey"))
@@ -711,13 +716,25 @@ trait AuthServer[
     usedAt:         Instant,
   ): IO[AuthError, Boolean] = ZIO.succeed(true)
 
+  /** Told when a passkey sign-in is refused after its credential named an account (a bad signature, another origin, a
+    * used challenge, a counter that went back, an account that can't have a session), with the fixed reason. For an
+    * audit trail: record it by ids only. Default: nothing.
+    */
+  def passkeySignInRefused(
+    userPK: UserPK,
+    reason: String,
+  ): UIO[Unit] = ZIO.unit
+
   /** Removes a passkey (the user asked to, and it is theirs). Default: nothing. */
   def removePasskey(credentialId: String): IO[AuthError, Unit] = ZIO.unit
 
   lazy private val defaultPasskeyChallengeStore: PasskeyChallengeStore =
     PasskeyChallengeStore.InMemory(
-      Unsafe.unsafe(implicit unsafe => Ref.unsafe.make(Map.empty[String, PasskeyChallengeStore.Entry])),
+      Unsafe.unsafe(implicit unsafe =>
+        Ref.unsafe.make(PasskeyChallengeStore.Pending(Map.empty, scala.collection.immutable.Queue.empty)),
+      ),
       passkeyChallengeRetention,
+      PasskeyChallengeStore.defaultCapacity,
     )
 
   /** Where passkey challenges wait between a ceremony's begin and finish. Default: in this process's memory; override
@@ -886,6 +903,17 @@ trait AuthServer[
     password: String,
   ): IO[AuthError, UserType]
 
+  /** Creates the user, knowing the language the registering browser shows (`language`, e.g. `es`; none from older
+    * clients), so the application can keep it as the new account's. Default: [[createUser(name, email, password)]], the
+    * language left out.
+    */
+  def createUser(
+    name:     String,
+    email:    String,
+    password: String,
+    language: Option[String],
+  ): IO[AuthError, UserType] = createUser(name, email, password)
+
   def activateUser(userPK: UserPK): IO[AuthError, Unit] = ZIO.unit // By default users don't need activation.
 
   def sendEmail(
@@ -906,6 +934,26 @@ trait AuthServer[
         s"""Please change you password by clicking on this link:\n<a href="http://localhost:8081/#$url">http://localhost:8081/#$url</a>"""
     }
   }
+
+  /** What an email says: its subject and its body, in the language the application chooses.
+    *
+    * Override it to write the emails in the user's language: the account's own where the application keeps one (the
+    * user is known for each of these), or `requestedLanguage`, the language the asking browser shows (e.g. `es`; none
+    * from older clients). Default: the English subjects zio-auth always sent, with the bodies of [[getEmailBodyHtml]]
+    * and [[getAccountExistsEmailBodyHtml]], so an application that overrides only those keeps working.
+    */
+  def email(
+    kind:              AuthEmail,
+    user:              UserType,
+    requestedLanguage: Option[String],
+  ): IO[AuthError, AuthEmail.Written] =
+    ZIO.succeed(kind match {
+      case AuthEmail.ConfirmRegistration(url) =>
+        AuthEmail.Written("User creation confirmation", getEmailBodyHtml(user, UserCodePurpose.NewUser, url))
+      case AuthEmail.RecoverPassword(url) =>
+        AuthEmail.Written("Password Recovery Request", getEmailBodyHtml(user, UserCodePurpose.LostPassword, url))
+      case AuthEmail.AccountExists => AuthEmail.Written("Registration attempt", getAccountExistsEmailBodyHtml(user))
+    })
 
   /** The email sent when someone tries to register an address that already has an account: its owner learns of it, the
     * requester learns nothing.

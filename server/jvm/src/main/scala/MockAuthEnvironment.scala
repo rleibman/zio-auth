@@ -77,6 +77,14 @@ object MockAuthEnvironment {
 
     override def removePasskey(credentialId: String): IO[AuthError, Unit] = passkeys.update(_ - credentialId)
 
+    /** Each refused passkey sign-in that named an account, with its reason (newest first). */
+    val refusedSignIns: Ref[List[(MockUserId, String)]] = Unsafe.unsafe(implicit unsafe => Ref.unsafe.make(Nil))
+
+    override def passkeySignInRefused(
+      userPK: MockUserId,
+      reason: String,
+    ): UIO[Unit] = refusedSignIns.update((userPK, reason) :: _)
+
     /** Test hook: set a stored passkey's signature counter, as if the authenticator had counted further. */
     def setPasskeyCounter(
       credentialId: String,
@@ -130,6 +138,30 @@ object MockAuthEnvironment {
       revocationLookups.update(_ + 1) *> invalidTokens.get.map(_.contains(tok))
 
     override def invalidateToken(token: String): IO[AuthError, Unit] = invalidTokens.update(tokens => tokens + token)
+
+    /** Test hook: the language each new user was created with, and each email asked for (by its kind's name), as the
+      * requests gave them.
+      */
+    val languages: Ref[List[(String, Option[String])]] = Unsafe.unsafe(implicit unsafe => Ref.unsafe.make(Nil))
+
+    override def createUser(
+      name:     String,
+      email:    String,
+      password: String,
+      language: Option[String],
+    ): IO[AuthError, MockUser] =
+      languages.update(_ :+ (s"createUser $email" -> language)) *> createUser(name, email, password)
+
+    override def email(
+      kind:              AuthEmail,
+      user:              MockUser,
+      requestedLanguage: Option[String],
+    ): IO[AuthError, AuthEmail.Written] =
+      languages.update(_ :+ (s"${kind.productPrefix} ${user.email}" -> requestedLanguage)) *> super
+        .email(kind, user, requestedLanguage)
+
+    def languagesFor(email: String): UIO[List[(String, Option[String])]] =
+      languages.get.map(_.filter(_._1.endsWith(s" $email")))
 
     override def createUser(
       name:     String,
