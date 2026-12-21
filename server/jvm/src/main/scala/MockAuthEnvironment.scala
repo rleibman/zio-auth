@@ -77,6 +77,14 @@ object MockAuthEnvironment {
 
     override def removePasskey(credentialId: String): IO[AuthError, Unit] = passkeys.update(_ - credentialId)
 
+    /** Each refused passkey sign-in that named an account, with its reason (newest first). */
+    val refusedSignIns: Ref[List[(MockUserId, String)]] = Unsafe.unsafe(implicit unsafe => Ref.unsafe.make(Nil))
+
+    override def passkeySignInRefused(
+      userPK: MockUserId,
+      reason: String,
+    ): UIO[Unit] = refusedSignIns.update((userPK, reason) :: _)
+
     /** Test hook: set a stored passkey's signature counter, as if the authenticator had counted further. */
     def setPasskeyCounter(
       credentialId: String,

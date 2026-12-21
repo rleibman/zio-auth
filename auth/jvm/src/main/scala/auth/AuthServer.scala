@@ -426,23 +426,32 @@ trait AuthServer[
           _            <- takeChallenge(challenge, Purpose.SignIn, passkeys)
           credentialId <- WebAuthn.credentialIdOf(authentication)
           stored       <- passkeyByCredentialId(credentialId).someOrFail(PasskeyRefused("Unknown credential"))
-          // A discoverable credential returns the user handle it was made with: it must be this credential's user's.
-          _ <- ZIO
-            .fail(PasskeyRefused("User handle doesn't match the credential"))
-            .when(
-              WebAuthn
-                .userHandleOf(authentication)
-                .exists(h => !MessageDigest.isEqual(h, WebAuthn.userHandle(config.secretKey.key, stored.userPK.toJson))),
-            )
-          user    <- userByPK(stored.userPK).someOrFail(PasskeyRefused("Passkey of no account"))
-          _       <- ZIO.fail(PasskeyRefused("Account can't have a session")).unless(mayHaveSession(user))
-          counter <- WebAuthn.verifyAuthentication(authentication, stored, passkeys, challenge)
-          now     <- Clock.instant
-          // Recorded only if no other sign-in recorded a use since `stored` was read: of two assertions from a cloned
-          // authenticator verified against the same counter, only the first starts a session.
-          recorded <- updatePasskeyUse(credentialId, stored.signatureCount, counter, now)
-          _        <- ZIO.fail(PasskeyRefused("Passkey used concurrently")).unless(recorded)
-          res      <- addTokens(Session(user, body.connectionId), Response.json(user.toJson))
+          // From here the credential names an account: a refusal is told to it (by `passkeySignInRefused`), so a probe or a
+          // cloned authenticator failing verification leaves a trace the account's owner can see.
+          res <- (for {
+            // A discoverable credential returns the user handle it was made with: it must be this credential's user's.
+            _ <- ZIO
+              .fail(PasskeyRefused("User handle doesn't match the credential"))
+              .when(
+                WebAuthn
+                  .userHandleOf(authentication)
+                  .exists(h =>
+                    !MessageDigest.isEqual(h, WebAuthn.userHandle(config.secretKey.key, stored.userPK.toJson)),
+                  ),
+              )
+            user    <- userByPK(stored.userPK).someOrFail(PasskeyRefused("Passkey of no account"))
+            _       <- ZIO.fail(PasskeyRefused("Account can't have a session")).unless(mayHaveSession(user))
+            counter <- WebAuthn.verifyAuthentication(authentication, stored, passkeys, challenge)
+            now     <- Clock.instant
+            // Recorded only if no other sign-in recorded a use since `stored` was read: of two assertions from a cloned
+            // authenticator verified against the same counter, only the first starts a session.
+            recorded <- updatePasskeyUse(credentialId, stored.signatureCount, counter, now)
+            _        <- ZIO.fail(PasskeyRefused("Passkey used concurrently")).unless(recorded)
+            res      <- addTokens(Session(user, body.connectionId), Response.json(user.toJson))
+          } yield res).tapError {
+            case e: PasskeyRefused => passkeySignInRefused(stored.userPK, e.message)
+            case _ => ZIO.unit
+          }
         } yield res.addCookie(challengeCookie("", Duration.Zero))).catchSome { case e: PasskeyRefused =>
           ZIO.logDebug(s"A passkey sign-in was refused: ${e.getMessage}") *>
             ZIO.succeed(Response.unauthorized("Could not sign in with that passkey"))
@@ -706,6 +715,15 @@ trait AuthServer[
     signatureCount: Long,
     usedAt:         Instant,
   ): IO[AuthError, Boolean] = ZIO.succeed(true)
+
+  /** Told when a passkey sign-in is refused after its credential named an account (a bad signature, another origin, a
+    * used challenge, a counter that went back, an account that can't have a session), with the fixed reason. For an
+    * audit trail: record it by ids only. Default: nothing.
+    */
+  def passkeySignInRefused(
+    userPK: UserPK,
+    reason: String,
+  ): UIO[Unit] = ZIO.unit
 
   /** Removes a passkey (the user asked to, and it is theirs). Default: nothing. */
   def removePasskey(credentialId: String): IO[AuthError, Unit] = ZIO.unit
