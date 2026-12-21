@@ -39,11 +39,13 @@ def LoginPage[ConnectionId: JsonEncoder](
 ) =
   ScalaFnComponent
     .withHooks[(ctl: RouterCtl[LoginPages], connectionId: Option[ConnectionId])]
+    .useContext(AuthTexts.context)
     .useState(ClientAuthConfig())
     .useState(LoginPageState())
     .useEffectOnMountBy {
       (
         _,
+        _, // texts
         config,
         _, // state
       ) =>
@@ -55,12 +57,13 @@ def LoginPage[ConnectionId: JsonEncoder](
     .render(
       (
         p,
+        t,
         config,
         state,
       ) =>
         <.div(
-          <.h1("Sign in to your account"),
-          <.p(^.className := "instructions", "Welcome back! Please enter your details to login."),
+          <.h1(t.signInHeading),
+          <.p(^.className := "instructions", t.signInIntro),
           <.div(
             ^.className := "form-container",
             // Other ways in: a passkey (when the server offers them and the browser can use them), then the OAuth
@@ -73,9 +76,9 @@ def LoginPage[ConnectionId: JsonEncoder](
                       ^.key       := "passkey",
                       ^.`type`    := "button",
                       ^.className := "auth-passkey-button",
-                      "Sign in with a passkey",
+                      t.signInWithPasskey,
                       ^.onClick --> AuthClient
-                        .signInWithPasskey[Json, ConnectionId](p.connectionId)
+                        .signInWithPasskey[Json, ConnectionId](p.connectionId, t)
                         .map {
                           case Left(e) => state.modState(_.copy(error = Some(e)))
                           case _       => p.ctl.set(LoginPages.Login) >> state.modState(_.copy(error = None))
@@ -99,7 +102,7 @@ def LoginPage[ConnectionId: JsonEncoder](
                   VdomArray((passkey ++ oauth)*),
                   <.div(
                     ^.className := "auth-oauth-divider",
-                    <.span("OR"),
+                    <.span(t.or),
                   ),
                 )
               } else EmptyVdom
@@ -108,7 +111,7 @@ def LoginPage[ConnectionId: JsonEncoder](
               ^.onSubmit ==> { e =>
                 e.preventDefaultCB >>
                   AuthClient
-                    .login[Json, ConnectionId](state.value.email, state.value.password, p.connectionId)
+                    .login[Json, ConnectionId](state.value.email, state.value.password, p.connectionId, t)
                     .map {
                       case Left(e) =>
                         state.modState(_.copy(error = Some(e)))
@@ -118,20 +121,19 @@ def LoginPage[ConnectionId: JsonEncoder](
                     .completeWith(_.get)
               },
               <.div(
-                <.label("Email Address", ^.`for` := "email"),
+                <.label(t.emailAddress, ^.`for` := "email"),
                 <.input(
                   ^.name        := "email",
-                  ^.placeholder := "wizard@example.com",
+                  ^.placeholder := t.emailPlaceholder,
                   ^.required    := true,
                   ^.`type`      := "email",
                   ^.onChange ==> { (e: ReactEventFromInput) => state.modState(_.copy(email = e.target.value)) },
                 ),
               ),
               <.div(
-                <.label("Password", ^.`for` := "password"),
+                <.label(t.password, ^.`for` := "password"),
                 <.input(
                   ^.name         := "password",
-                  ^.placeholder  := "Password",
                   ^.autoComplete := "current-password",
                   ^.required     := true,
                   ^.placeholder  := "••••••••",
@@ -143,25 +145,25 @@ def LoginPage[ConnectionId: JsonEncoder](
                 <.a(
                   ^.display    := "block",
                   ^.paddingTop := 20.px,
-                  "Forgot password?",
+                  t.forgotPassword,
                   ^.href := config.value.requestPasswordRecoveryUrl,
                   ^.onClick ==> { e => e.preventDefaultCB >> p.ctl.set(LoginPages.RequestLostPassword) },
                 ),
               ),
-              <.div(<.button(^.`type` := "submit", "Login")),
+              <.div(<.button(^.`type` := "submit", t.login)),
               state.value.error.fold(EmptyVdom)(e => <.div(^.className := "error", e)),
             ),
             // Footer
             <.div(
               ^.className := "other-instructions",
-              "Don't have an account?",
+              t.noAccount,
               <.a(
                 ^.marginLeft := 5.px,
-                "Register now",
+                t.registerNow,
                 ^.href := config.value.requestRegistrationUrl,
                 ^.onClick ==> { e => e.preventDefaultCB >> p.ctl.set(LoginPages.RequestRegistration) },
               ),
-              <.div("By Logging in you agree to our terms of service and privacy policy."),
+              <.div(t.agreeToTerms),
             ),
           ),
         ),

@@ -49,14 +49,18 @@ object LoginRouter {
     page:         RouterCtl[LoginPages],
     resolution:   ResolutionWithProps[LoginPages, Option[ConnectionId]],
     connectionId: Option[ConnectionId],
+    texts:        AuthTexts,
   ): VdomElement = {
-    <.div(^.className := "auth")(
-      resolution.renderP(connectionId),
+    AuthTexts.context.provide(texts)(
+      <.div(^.className := "auth")(
+        resolution.renderP(connectionId),
+      ),
     )
   }
 
   private def config[ConnectionId: JsonEncoder](
     oauthProviders: List[OAuthProviderUI],
+    texts:          AuthTexts,
   ): RouterWithPropsConfig[LoginPages, Option[ConnectionId]] =
     RouterWithPropsConfigDsl[LoginPages, Option[ConnectionId]].buildConfig { dsl =>
       {
@@ -102,13 +106,20 @@ object LoginRouter {
         (
           ctl,
           resolution,
-        ) => connectionId => layout(ctl, resolution, connectionId),
+        ) => connectionId => layout(ctl, resolution, connectionId, texts),
       )
     }
 
+  /** zio-auth's pages (sign in, register, recover a password), under `#login` and its siblings.
+    *
+    * @param texts
+    *   every word the pages say, in the application's language (English by default); its `language` goes with a
+    *   registration and a recovery request, for the server's email
+    */
   def apply[ConnectionId: JsonEncoder](
     connectionId:   Option[ConnectionId],
     oauthProviders: List[OAuthProviderUI] = List.empty,
-  ) = RouterWithProps(BaseUrl.fromWindowOrigin_/, config(oauthProviders))(connectionId)
+    texts:          AuthTexts = AuthTexts.english,
+  ) = RouterWithProps(BaseUrl.fromWindowOrigin_/, config(oauthProviders, texts))(connectionId)
 
 }

@@ -77,6 +77,7 @@ object AuthClient {
   private def startSession[UserType](
     response:     Response[Either[ResponseException[String], UserType]],
     unauthorized: String,
+    texts:        AuthTexts,
   ): Either[String, UserType] =
     response.body match {
       case Right(user) =>
@@ -86,19 +87,20 @@ object AuthClient {
             window.location.reload()
             Right(user)
           case None =>
-            Left("No token received")
+            Left(texts.noToken)
         }
       case Left(_) if response.code == StatusCode.Unauthorized => Left(unauthorized)
       case Left(_) if response.code.isServerError =>
-        Left("The server couldn't sign you in just now. Please try again in a moment.")
+        Left(texts.serverCouldntSignIn)
       case Left(_) =>
-        Left(s"Unexpected answer from the server (${response.code.code}).")
+        Left(texts.unexpectedAnswer(response.code.code))
     }
 
   def login[UserType: JsonDecoder, ConnectionId: JsonEncoder](
     email:        String,
     password:     String,
     connectionId: Option[ConnectionId],
+    texts:        AuthTexts = AuthTexts.english,
   ): AsyncCallback[Either[String, UserType]] = {
     AsyncCallback
       .fromFuture(
@@ -108,7 +110,7 @@ object AuthClient {
           .body(loginBody(email, password, connectionId))
           .response(asJson[UserType])
           .send(backend)
-          .map(startSession(_, "Invalid email or password, sorry, try again.")),
+          .map(startSession(_, texts.invalidCredentials, texts)),
       )
   }
 
@@ -123,19 +125,20 @@ object AuthClient {
     */
   def signInWithPasskey[UserType: JsonDecoder, ConnectionId: JsonEncoder](
     connectionId: Option[ConnectionId],
+    texts:        AuthTexts = AuthTexts.english,
   ): AsyncCallback[Either[String, UserType]] =
     clientAuthConfig().flatMap { config =>
-      if (!config.passkeysEnabled || !passkeysSupported) AsyncCallback.pure(Left("Passkeys aren't available here."))
+      if (!config.passkeysEnabled || !passkeysSupported) AsyncCallback.pure(Left(texts.passkeysUnavailable))
       else
         for {
           begin <- AsyncCallback.fromFuture(
             basicRequest.post(path(config.passkeyLoginBeginUrl)).response(asString).send(backend),
           )
           result <- begin.body match {
-            case Left(_) => AsyncCallback.pure(Left("The server couldn't begin a passkey sign-in."))
+            case Left(_) => AsyncCallback.pure(Left(texts.couldntBeginPasskeySignIn))
             case Right(options) =>
               WebAuthnJs.get(options).attempt.flatMap {
-                case Left(error) => AsyncCallback.pure(Left(WebAuthnJs.describe(error)))
+                case Left(error) => AsyncCallback.pure(Left(WebAuthnJs.describe(error, texts)))
                 case Right(credential) =>
                   val body = Json
                     .Obj(
@@ -149,7 +152,7 @@ object AuthClient {
                       .body(body)
                       .response(asJson[UserType])
                       .send(backend)
-                      .map(startSession(_, "That passkey couldn't sign you in.")),
+                      .map(startSession(_, texts.passkeyCouldntSignIn, texts)),
                   )
               }
           }
@@ -159,15 +162,18 @@ object AuthClient {
   /** Adds a passkey to the signed-in user's account (#13), under `name` (to tell their passkeys apart): the browser
     * asks the user to make one, and the server checks and stores it.
     */
-  def addPasskey(name: String): AsyncCallback[Either[String, PasskeyInfo]] =
+  def addPasskey(
+    name:  String,
+    texts: AuthTexts = AuthTexts.english,
+  ): AsyncCallback[Either[String, PasskeyInfo]] =
     clientAuthConfig().flatMap { config =>
-      if (!config.passkeysEnabled || !passkeysSupported) AsyncCallback.pure(Left("Passkeys aren't available here."))
+      if (!config.passkeysEnabled || !passkeysSupported) AsyncCallback.pure(Left(texts.passkeysUnavailable))
       else
         withAuth[Json](basicRequest.post(path(config.passkeyRegisterBeginUrl))).flatMap {
-          case Left(_) => AsyncCallback.pure(Left("The server couldn't begin adding a passkey."))
+          case Left(_) => AsyncCallback.pure(Left(texts.couldntBeginAddingPasskey))
           case Right(options) =>
             WebAuthnJs.create(options.toJson).attempt.flatMap {
-              case Left(error) => AsyncCallback.pure(Left(WebAuthnJs.describe(error)))
+              case Left(error) => AsyncCallback.pure(Left(WebAuthnJs.describe(error, texts)))
               case Right(credential) =>
                 val request = PasskeyRegistrationRequest(name, credential.fromJson[Json].getOrElse(Json.Null))
                 withAuth[PasskeyInfo](
@@ -175,7 +181,7 @@ object AuthClient {
                     .post(path(config.passkeyRegisterFinishUrl))
                     .contentType("application/json")
                     .body(request.toJson),
-                ).map(_.left.map(_ => "The passkey wasn't added."))
+                ).map(_.left.map(_ => texts.passkeyNotAdded))
             }
         }
     }
@@ -188,9 +194,12 @@ object AuthClient {
     }
 
   /** Removes one of the signed-in user's passkeys; the ones left. */
-  def removePasskey(id: String): AsyncCallback[Either[String, List[PasskeyInfo]]] =
+  def removePasskey(
+    id:    String,
+    texts: AuthTexts = AuthTexts.english,
+  ): AsyncCallback[Either[String, List[PasskeyInfo]]] =
     clientAuthConfig().flatMap { config =>
-      if (!config.passkeysEnabled) AsyncCallback.pure(Left("Passkeys aren't available here."))
+      if (!config.passkeysEnabled) AsyncCallback.pure(Left(texts.passkeysUnavailable))
       else withAuth[List[PasskeyInfo]](basicRequest.delete(path(config.passkeysUrl).addPath(id)))
     }
 

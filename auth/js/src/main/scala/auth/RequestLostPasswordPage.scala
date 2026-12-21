@@ -33,12 +33,14 @@ case class RequestLostPasswordState(
 
 val RequestLostPasswordPage: Component[RouterCtl[LoginPages], CtorType.Props] = ScalaFnComponent
   .withHooks[RouterCtl[LoginPages]]
+  .useContext(AuthTexts.context)
   .useState(ClientAuthConfig())
   .useState(RequestLostPasswordState())
   .useState(false)
   .useEffectOnMountBy {
     (
       _,
+      _, // texts
       config,
       _, // state
       _,
@@ -51,56 +53,57 @@ val RequestLostPasswordPage: Component[RouterCtl[LoginPages], CtorType.Props] = 
   .render(
     (
       ctl,
+      t,
       config,
       state,
       sent,
     ) =>
       <.div(
-        <.h1("Reset Your Password"),
-        <.p(^.className := "instructions", "Enter your email to receive a password reset link."),
+        <.h1(t.resetHeading),
+        <.p(^.className := "instructions", t.resetIntro),
         <.div(
           ^.className := "form-container",
           <.form(
             ^.onSubmit ==> { e =>
               e.preventDefaultCB >>
                 AuthClient
-                  .requestLostPassword(PasswordRecoveryRequest(state.value.email))
+                  .requestLostPassword(PasswordRecoveryRequest(state.value.email, t.language))
                   .completeWith { _ =>
                     sent.modState(_ => true)
                   }
             },
             if (sent.value) {
               VdomArray(
-                <.h2(^.key := "a", "Reset link sent"),
+                <.h2(^.key := "a", t.resetLinkSent),
                 <.div(
                   ^.key := "b",
-                  s"Please check your email ${state.value.email} for instructions to reset your password. Make sure you check your SPAM folder!!!",
+                  t.checkEmailForReset(state.value.email),
                 ),
               )
             } else {
               VdomArray(
                 <.div(
                   ^.key := "c",
-                  <.label("Email Address", ^.`for` := "email"),
+                  <.label(t.emailAddress, ^.`for` := "email"),
                   <.input(
                     ^.name        := "email",
-                    ^.placeholder := "wizard@example.com",
+                    ^.placeholder := t.emailPlaceholder,
                     ^.required    := true,
                     ^.`type`      := "email",
                     ^.onChange ==> { (e: ReactEventFromInput) => state.modState(_.copy(email = e.target.value)) },
                   ),
                 ),
-                <.div(^.key := "d", <.button(^.`type` := "submit", "Request Password Reset")),
+                <.div(^.key := "d", <.button(^.`type` := "submit", t.requestReset)),
                 state.value.error.fold(EmptyVdom)(e => <.div(^.key := "e", ^.className := "error", e)),
               )
             },
           ),
           <.div(
             ^.className := "other-instructions",
-            "Remembered your password?",
+            t.rememberedPassword,
             <.a(
               ^.marginLeft := 5.px,
-              "Sign In",
+              t.signIn,
               ^.href := config.value.loginUrl,
               ^.onClick ==> { e => e.preventDefaultCB >> ctl.set(LoginPages.Login) },
             ),

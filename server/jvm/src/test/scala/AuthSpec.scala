@@ -225,6 +225,82 @@ object AuthSpec extends ZIOSpec[MockAuthEnvironment] {
           login.status == Status.Unauthorized,
         )
       },
+      test("i18n: a registration's language reaches createUser and the email, whose default words stay English") {
+        val requestString =
+          UserRegistrationRequest("Nueva Persona", "nueva@example.com", "newUserPassword", Some("es")).toJson
+        for {
+          config     <- ZIO.service[AuthConfig]
+          app        <- zapp
+          authServer <- mockServer
+          r1         <- app.run(Request.post(config.requestRegistrationUrl, Body.fromString(requestString)))
+          languages  <- authServer.languagesFor("nueva@example.com")
+          subjects   <- authServer.subjectsSentTo("nueva@example.com")
+        } yield assertTrue(
+          r1.status == Status.NoContent,
+          languages == List(
+            "createUser nueva@example.com"          -> Some("es"),
+            "ConfirmRegistration nueva@example.com" -> Some("es"),
+          ),
+          subjects == List("User creation confirmation"),
+        )
+      },
+      test("i18n: an older client's registration and recovery, which send no language, give none") {
+        for {
+          config     <- ZIO.service[AuthConfig]
+          app        <- zapp
+          authServer <- mockServer
+          r1 <- app.run(
+            Request.post(
+              config.requestRegistrationUrl,
+              Body.fromString("""{"name":"Old Client","email":"old@example.com","password":"newUserPassword"}"""),
+            ),
+          )
+          r2 <- app.run(
+            Request.post(config.requestPasswordRecoveryUrl, Body.fromString("""{"email":"old@example.com"}""")),
+          )
+          languages <- authServer.languagesFor("old@example.com")
+          subjects  <- authServer.subjectsSentTo("old@example.com")
+        } yield assertTrue(
+          r1.status == Status.NoContent,
+          r2.status.isSuccess,
+          languages.map(_._2).forall(_.isEmpty),
+          languages.map(_._1) == List(
+            "createUser old@example.com",
+            "ConfirmRegistration old@example.com",
+            "RecoverPassword old@example.com",
+          ),
+          subjects == List("User creation confirmation", "Password Recovery Request"),
+        )
+      },
+      test("i18n: a recovery's and a taken address's emails get the asking browser's language") {
+        for {
+          config     <- ZIO.service[AuthConfig]
+          app        <- zapp
+          authServer <- mockServer
+          r1 <- app.run(
+            Request.post(
+              config.requestPasswordRecoveryUrl,
+              Body.fromString(PasswordRecoveryRequest("goodUser2@example.com", Some("es")).toJson),
+            ),
+          )
+          r2 <- app.run(
+            Request.post(
+              config.requestRegistrationUrl,
+              Body.fromString(
+                UserRegistrationRequest("Someone", "goodUser2@example.com", "newUserPassword", Some("es")).toJson,
+              ),
+            ),
+          )
+          languages <- authServer.languagesFor("goodUser2@example.com")
+        } yield assertTrue(
+          r1.status.isSuccess,
+          r2.status == Status.NoContent,
+          languages.takeRight(2) == List(
+            "RecoverPassword goodUser2@example.com" -> Some("es"),
+            "AccountExists goodUser2@example.com"   -> Some("es"),
+          ),
+        )
+      },
       test("requestRegistration and confirmRegistrationUrl, Invalid request") {
         val requestString = UserRegistrationRequest("New User !@#!@", "goodUser1", "").toJson
         for {

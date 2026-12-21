@@ -31,6 +31,7 @@ import japgolly.scalajs.react.{CtorType, *}
 
 val PasswordRecoveryPage = ScalaFnComponent
   .withHooks[(String, RouterCtl[LoginPages])]
+  .useContext(AuthTexts.context)
   .useState(ClientAuthConfig())
   .useStateBy(a => PasswordRecoveryNewPasswordRequest(a.props._1))
   .useState("") // Repeat password
@@ -38,6 +39,7 @@ val PasswordRecoveryPage = ScalaFnComponent
   .useEffectOnMountBy {
     (
       _,
+      _, // texts
       config,
       _, // state,
       _, // repeatPassword
@@ -51,14 +53,15 @@ val PasswordRecoveryPage = ScalaFnComponent
   .render(
     (
       props,
+      t,
       config,
       state,
       repeatPassword,
       error,
     ) =>
       <.div(
-        <.h1("Reset Your Password"),
-        <.p(^.className := "instructions", "Enter your new password."),
+        <.h1(t.resetHeading),
+        <.p(^.className := "instructions", t.newPasswordIntro),
         <.div(
           ^.className := "form-container",
           <.form(
@@ -68,6 +71,7 @@ val PasswordRecoveryPage = ScalaFnComponent
                   state.value.confirmationCode,
                   state.value.password,
                   repeatPassword.value,
+                  t.validation,
                 )
 
               e.preventDefaultCB >> (validated match {
@@ -75,7 +79,7 @@ val PasswordRecoveryPage = ScalaFnComponent
                   AuthClient
                     .passwordRecovery(a).map(r =>
                       r.fold(
-                        e => error.modState(_ => Some(s"Error setting password: $e")),
+                        e => error.modState(_ => Some(t.errorSettingPassword(e))),
                         _ => props._2.set(LoginPages.Login),
                       ),
                     ).completeWith(_.get)
@@ -85,7 +89,7 @@ val PasswordRecoveryPage = ScalaFnComponent
 
             },
             <.div(
-              <.label("Password", ^.`for` := "password"),
+              <.label(t.password, ^.`for` := "password"),
               <.input(
                 ^.name        := "password",
                 ^.placeholder := "••••••••",
@@ -94,7 +98,7 @@ val PasswordRecoveryPage = ScalaFnComponent
               ),
             ),
             <.div(
-              <.label("Repeat Password", ^.`for` := "repeatPassword"),
+              <.label(t.repeatPassword, ^.`for` := "repeatPassword"),
               <.input(
                 ^.name        := "repeatPassword",
                 ^.placeholder := "••••••••",
@@ -102,15 +106,15 @@ val PasswordRecoveryPage = ScalaFnComponent
                 ^.onChange ==> { (e: ReactEventFromInput) => repeatPassword.modState(_ => e.target.value) },
               ),
             ),
-            <.div(<.button(^.`type` := "submit", "Reset Password")),
+            <.div(<.button(^.`type` := "submit", t.resetPassword)),
             <.div(error.value.fold(EmptyVdom)(e => <.div(^.className := "error", e))),
           ),
           <.div(
             ^.className := "other-instructions",
-            "Remembered your password?",
+            t.rememberedPassword,
             <.a(
               ^.marginLeft := 5.px,
-              "Sign In",
+              t.signIn,
               ^.href := config.value.loginUrl,
               ^.onClick ==> { e => e.preventDefaultCB >> props._2.set(LoginPages.Login) },
             ),

@@ -23,6 +23,15 @@ package auth
 
 import zio.json.*
 
-case class PasswordRecoveryRequest(email: String)
+/** Asks for a password-recovery email.
+  *
+  * @param language
+  *   the language the asking browser shows (e.g. `es`), so the application can write the email in it; none: the
+  *   application decides (older clients send none)
+  */
+case class PasswordRecoveryRequest(
+  email:    String,
+  language: Option[String] = None,
+)
 
 given JsonCodec[PasswordRecoveryRequest] = JsonCodec.derived[PasswordRecoveryRequest]
