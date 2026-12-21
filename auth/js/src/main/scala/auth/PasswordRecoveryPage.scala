@@ -91,6 +91,7 @@ val PasswordRecoveryPage = ScalaFnComponent
             <.div(
               <.label(t.password, ^.`for` := "password"),
               <.input(
+                ^.id          := "password",
                 ^.name        := "password",
                 ^.placeholder := "••••••••",
                 ^.`type`      := "password",
@@ -100,6 +101,7 @@ val PasswordRecoveryPage = ScalaFnComponent
             <.div(
               <.label(t.repeatPassword, ^.`for` := "repeatPassword"),
               <.input(
+                ^.id          := "repeatPassword",
                 ^.name        := "repeatPassword",
                 ^.placeholder := "••••••••",
                 ^.`type`      := "password",

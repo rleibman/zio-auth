@@ -123,6 +123,7 @@ def LoginPage[ConnectionId: JsonEncoder](
               <.div(
                 <.label(t.emailAddress, ^.`for` := "email"),
                 <.input(
+                  ^.id          := "email",
                   ^.name        := "email",
                   ^.placeholder := t.emailPlaceholder,
                   ^.required    := true,
@@ -133,6 +134,7 @@ def LoginPage[ConnectionId: JsonEncoder](
               <.div(
                 <.label(t.password, ^.`for` := "password"),
                 <.input(
+                  ^.id           := "password",
                   ^.name         := "password",
                   ^.autoComplete := "current-password",
                   ^.required     := true,

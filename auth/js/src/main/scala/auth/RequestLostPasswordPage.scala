@@ -86,6 +86,7 @@ val RequestLostPasswordPage: Component[RouterCtl[LoginPages], CtorType.Props] = 
                   ^.key := "c",
                   <.label(t.emailAddress, ^.`for` := "email"),
                   <.input(
+                    ^.id          := "email",
                     ^.name        := "email",
                     ^.placeholder := t.emailPlaceholder,
                     ^.required    := true,

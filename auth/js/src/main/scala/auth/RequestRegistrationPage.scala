@@ -106,6 +106,7 @@ val RequestRegistrationPage: Component[RouterCtl[LoginPages], CtorType.Props] = 
                   ^.key := "c",
                   <.label(t.name, ^.`for` := "name"),
                   <.input(
+                    ^.id          := "name",
                     ^.name        := "name",
                     ^.placeholder := t.namePlaceholder,
                     ^.required    := true,
@@ -117,6 +118,7 @@ val RequestRegistrationPage: Component[RouterCtl[LoginPages], CtorType.Props] = 
                   ^.key := "d",
                   <.label(t.email, ^.`for` := "email"),
                   <.input(
+                    ^.id          := "email",
                     ^.name        := "email",
                     ^.placeholder := t.emailPlaceholder,
                     ^.required    := true,
@@ -128,6 +130,7 @@ val RequestRegistrationPage: Component[RouterCtl[LoginPages], CtorType.Props] = 
                   ^.key := "e",
                   <.label(t.password, ^.`for` := "password"),
                   <.input(
+                    ^.id          := "password",
                     ^.name        := "password",
                     ^.placeholder := "••••••••",
                     ^.`type`      := "password",
@@ -138,6 +141,7 @@ val RequestRegistrationPage: Component[RouterCtl[LoginPages], CtorType.Props] = 
                   ^.key := "f",
                   <.label(t.repeatPassword, ^.`for` := "repeatPassword"),
                   <.input(
+                    ^.id          := "repeatPassword",
                     ^.name        := "repeatPassword",
                     ^.placeholder := "••••••••",
                     ^.`type`      := "password",
